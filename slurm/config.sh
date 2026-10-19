@@ -15,9 +15,10 @@ stage_args() {
   case "$1" in
     preprocess_data) printf '%s\n' "external_meds_dir=${MEDS_ROOT:?set MEDS_ROOT}" "output_data_dir=${RUN_DIR:?set RUN_DIR}/data" ;;
     pretrain) printf '%s\n' "input_data_dir=$RUN_DIR/data" "output_pretrained_model_dir=$RUN_DIR/pretrained" ;;
-    infer) printf '%s\n' "input_data_dir=$RUN_DIR/data" "input_pretrained_model_dir=$RUN_DIR/pretrained" "external_labels_dir=${LABELS_DIR:?set LABELS_DIR}" "external_task_criteria_file=${TASK_CRITERIA_FILE:?set TASK_CRITERIA_FILE}" "output_inference_subdir=inference/default" ;;
-    supervised_train) printf '%s\n' "input_data_dir=$RUN_DIR/data" "external_labels_dir=${LABELS_DIR:?set LABELS_DIR}" "output_supervised_model_dir=$RUN_DIR/model" ;;
-    predict) printf '%s\n' "input_data_dir=$RUN_DIR/data" "input_pretrained_model_dir=$RUN_DIR/pretrained" "external_labels_dir=${LABELS_DIR:?set LABELS_DIR}" "external_task_criteria_file=${TASK_CRITERIA_FILE:?set TASK_CRITERIA_FILE}" "output_predictions_dir=$RUN_DIR/predict" ;;
+    # The task (criteria + predicates) reaches both task-conditioned stages; PREDICATES_FILE is the
+    # dataset's predicates.yaml the criteria's `???` placeholders bind to.
+    infer) printf '%s\n' "input_data_dir=$RUN_DIR/data" "input_pretrained_model_dir=$RUN_DIR/pretrained" "external_labels_dir=${LABELS_DIR:?set LABELS_DIR}" "external_task_criteria_file=${TASK_CRITERIA_FILE:?set TASK_CRITERIA_FILE}" "external_predicates_file=${PREDICATES_FILE:?set PREDICATES_FILE}" "splits=[${SPLIT:-held_out}]" "output_inference_subdir=inference/${TASK_NAME:-default}" ;;
+    predict) printf '%s\n' "input_data_dir=$RUN_DIR/data" "input_inference_subdir=inference/${TASK_NAME:-default}" "external_labels_dir=${LABELS_DIR:?set LABELS_DIR}" "external_task_criteria_file=${TASK_CRITERIA_FILE:?set TASK_CRITERIA_FILE}" "external_predicates_file=${PREDICATES_FILE:?set PREDICATES_FILE}" "splits=[${SPLIT:-held_out}]" "output_predictions_dir=$RUN_DIR/predict/${TASK_NAME:-default}" ;;
     *) return 2 ;;
   esac
 }

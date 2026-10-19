@@ -1,0 +1,152 @@
+"""The ACES-side translator environment: aces-to-motor, provisioned and called across a file boundary.
+
+Why a second environment. aces-to-motor requires `meds~=0.4.1` (and, through ACES, numpy 2), while
+FEMR and `meds_reader` both pin `meds==0.3.3` and FEMR's `nptyping` does not import under numpy 2.
+Overriding either side's pins would run one of them against a MEDS version it was never tested on.
+aces-to-motor is designed for exactly this split -- "Inference is owned by the model's own
+environment, not this package" -- so encode and decode run in their own pinned interpreter and
+exchange only files with the model: `index.parquet` and `query.json` out of encode, `hazards.npz`
+into decode.
+
+The environment is built from `translator_env/requirements.lock` (complete, so it installs with
+`--no-deps`) plus the vendored aces-relaxations wheel next to it, into a directory keyed by the
+digest of those inputs. It is created once, under a file lock, and reused; `MOTOR_PLUS_TRANSLATOR_ENV`
+overrides the location.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+ENV_DIR = Path(__file__).parent / "translator_env"
+LOCK_FILE = ENV_DIR / "requirements.lock"
+DRIVER = ENV_DIR / "driver.py"
+PYTHON_VERSION = "3.12"
+ENV_VARIABLE = "MOTOR_PLUS_TRANSLATOR_ENV"
+READY_MARKER = ".motor_plus_translator_ready"
+
+ACES_TO_MOTOR_REVISION = "0df3ccbd353a8e9e87b7a138fa066510a9c0b794"
+ACES_RELAXATIONS_REVISION = "8639dddfc1982465d70106e4daf6a65efa687cd0"
+
+
+class TranslatorError(RuntimeError):
+    """The translator failed; the message carries its stderr, which is where the reason is."""
+
+
+def _wheels() -> list[Path]:
+    return sorted(ENV_DIR.glob("*.whl"))
+
+
+def digest() -> str:
+    """Identity of the translator environment: the lock, the vendored wheels, and the driver."""
+    h = hashlib.sha256()
+    for path in [LOCK_FILE, DRIVER, *_wheels()]:
+        h.update(path.name.encode())
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+    h.update(PYTHON_VERSION.encode())
+    return f"sha256:{h.hexdigest()}"
+
+
+def identity() -> dict[str, Any]:
+    """What a manifest records about the translator that produced or read an artifact."""
+    return {
+        "environment_digest": digest(),
+        "aces_to_motor": {"repository": "https://github.com/McDermottHealthAI/aces-to-motor", "revision": ACES_TO_MOTOR_REVISION},
+        "aces_relaxations": {
+            "repository": "https://github.com/McDermottHealthAI/aces-relaxations",
+            "revision": ACES_RELAXATIONS_REVISION,
+            "vendored_wheel": [path.name for path in _wheels()],
+        },
+    }
+
+
+def _uv() -> str:
+    found = shutil.which("uv")
+    if found:
+        return found
+    try:
+        from uv import find_uv_bin
+    except ImportError as error:  # pragma: no cover - `uv` is a declared dependency
+        raise TranslatorError("uv is required to provision the translator environment") from error
+    return find_uv_bin()
+
+
+def environment_dir() -> Path:
+    configured = os.environ.get(ENV_VARIABLE)
+    if configured:
+        return Path(configured)
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return cache / "motor_plus" / f"translator-{digest().split(':', 1)[1][:16]}"
+
+
+def _python(env: Path) -> Path:
+    return env / ("Scripts" if sys.platform == "win32" else "bin") / "python"
+
+
+def ensure_environment() -> Path:
+    """Return the translator interpreter, building its environment first if needed."""
+    env = environment_dir()
+    expected = digest()
+    marker = env / READY_MARKER
+    if marker.is_file() and marker.read_text().strip() == expected:
+        return _python(env)
+
+    env.parent.mkdir(parents=True, exist_ok=True)
+    with open(env.parent / f".{env.name}.lock", "w") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        if marker.is_file() and marker.read_text().strip() == expected:
+            return _python(env)
+        staging = Path(tempfile.mkdtemp(prefix=f".{env.name}.", dir=env.parent))
+        try:
+            uv = _uv()
+            _run([uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(staging)], what="create the translator venv")
+            _run(
+                [
+                    uv, "pip", "install", "--quiet", "--no-deps",
+                    "--python", str(_python(staging)),
+                    "--find-links", str(ENV_DIR),
+                    "-r", str(LOCK_FILE),
+                ],
+                what="install the translator lock",
+            )
+            (staging / READY_MARKER).write_text(expected)
+            if env.exists():
+                shutil.rmtree(env)
+            # Renaming a venv is safe for how it is used here: the interpreter derives `sys.prefix`
+            # from its own path, so imports resolve after the move. Only console-script shebangs
+            # embed the staging path, and this module calls the interpreter directly, never those.
+            staging.replace(env)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    return _python(env)
+
+
+def _run(command: list[str], *, what: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    result = subprocess.run(command, capture_output=True, text=True, cwd=cwd)
+    if result.returncode:
+        raise TranslatorError(
+            f"failed to {what} ({result.returncode}): {' '.join(command)}\n"
+            f"--- stdout ---\n{result.stdout[-4000:]}\n--- stderr ---\n{result.stderr[-8000:]}"
+        )
+    return result
+
+
+def call(action: str, request: dict[str, Any], *, workdir: Path) -> dict[str, Any]:
+    """Run one driver action (`encode` or `decode`) in the translator environment."""
+    python = ensure_environment()
+    workdir.mkdir(parents=True, exist_ok=True)
+    request_file = workdir / f"{action}_request.json"
+    result_file = workdir / f"{action}_result.json"
+    request_file.write_text(json.dumps(request, indent=2, sort_keys=True, default=str))
+    _run([str(python), "-I", str(DRIVER), action, str(request_file), str(result_file)], what=f"run aces-to-motor {action}", cwd=workdir)
+    return json.loads(result_file.read_text())

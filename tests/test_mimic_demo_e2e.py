@@ -20,7 +20,8 @@ def meds_dev(request, tmp_path_factory):
 
 def test_full_dag_on_mimic_iv_demo(meds_dev: Path, tmp_path: Path):
     import polars as pl
-    from meds_evaluation.schema import PredictionSchema
+    # PredictionSchema needs meds-evaluation >= 0.0.4 (meds >= 0.4); FEMR pins meds == 0.3.3.
+    from .e2e import validate_prediction_schema
 
     from .e2e import mimic_task_criteria, prepare_mimic_demo, run_e2e
 
@@ -39,7 +40,7 @@ def test_full_dag_on_mimic_iv_demo(meds_dev: Path, tmp_path: Path):
     artifacts = result.artifacts
     predictions_dir = artifacts["predict"]
     predictions = pl.read_parquet(predictions_dir / "predictions.parquet")
-    PredictionSchema.align(predictions.to_arrow())
+    validate_prediction_schema(predictions)
     assert predictions.height > 0
     assert predictions.select("subject_id", "prediction_time").unique().height == predictions.height
     assert_prediction_keys(predictions_dir, labels_dir, ["held_out"])

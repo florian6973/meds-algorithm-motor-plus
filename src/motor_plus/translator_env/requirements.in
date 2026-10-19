@@ -1,0 +1,4 @@
+# The ACES-side translator environment (see motor_plus.translator). Compile with:
+#   uv pip compile requirements.in --override overrides.txt --find-links . --python-version 3.12 \
+#     --no-header --no-annotate -o requirements.lock
+aces-to-motor @ git+https://github.com/McDermottHealthAI/aces-to-motor@0df3ccbd353a8e9e87b7a138fa066510a9c0b794
