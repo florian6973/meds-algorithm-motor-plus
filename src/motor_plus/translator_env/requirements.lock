@@ -1,5 +1,5 @@
 aces-relaxations==0.1.dev18+g8639dddfc
-aces-to-motor @ git+https://github.com/McDermottHealthAI/aces-to-motor@0df3ccbd353a8e9e87b7a138fa066510a9c0b794
+aces-to-motor==0.1.dev6+g0df3ccbd3
 antlr4-python3-runtime==4.9.3
 attrs==26.1.0
 bigtree==0.31.2

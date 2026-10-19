@@ -9,7 +9,7 @@ exchange only files with the model: `index.parquet` and `query.json` out of enco
 into decode.
 
 The environment is built from `translator_env/requirements.lock` (complete, so it installs with
-`--no-deps`) plus the vendored aces-relaxations wheel next to it, into a directory keyed by the
+`--no-deps`) plus the aces-to-motor and aces-relaxations wheels vendored next to it (both repositories are private; PROVENANCE.md), into a directory keyed by the
 digest of those inputs. It is created once, under a file lock, and reused; `MOTOR_PLUS_TRANSLATOR_ENV`
 overrides the location.
 """

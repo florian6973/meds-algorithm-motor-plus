@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "motor-plus"
 version = "0.1.0"
 description = "MOTOR+ (zero-shot MOTOR via aces-to-motor) implemented against the zero-shot MEDS model contract."
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 # Two environments, on purpose (IMPLEMENTATION_REPORT.md, "Two environments").
 #
 # This is the *model* environment, pinned to gkondas/femr_runner @ 0890ff2's uv.lock -- the version set
@@ -62,6 +62,16 @@ test = ["pytest>=8", "meds-evaluation"]
 [project.scripts]
 meds-model = "motor_plus.__main__:main"
 meds-model-add-to-meds-dev = "meds_model_contract.meds_dev:main"
+
+[tool.uv]
+# femr_runner's stack exists for Linux only (meds_reader, torch_hawk, xformers 0.0.35 + torch 2.10.0), so
+# the lock resolves for Linux on both architectures and nothing else. On x86_64, PyPI has wheels for
+# everything; on aarch64, meds_reader/torch_hawk/xformers have none, and `uv sync` would build them
+# from source -- install from a local wheelhouse instead (README).
+environments = [
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
 
 [tool.hatch.build.targets.wheel]
 # `src/motor_plus/translator_env/` (the translator lock and the vendored aces-relaxations wheel) is
