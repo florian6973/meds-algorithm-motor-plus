@@ -172,6 +172,7 @@ and would count it twice.
 | Suite/run | Exact command | Pass/skip counts | Coverage/result |
 |---|---|---|---|
 | Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **17 passed, 2 skipped**, 353 s. Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within` |
+| CI (GitHub `ubuntu-latest`, x86_64, CPU, no secrets) | `uv sync --locked --extra test && uv run pytest -rs` | **17 passed, 2 skipped** (the opt-in tiers), 250 s; https://github.com/florian6973/meds-model-motor-plus/actions/runs/39303670644 on `d400dce` | Same suite as Local, including the CPU e2e chain and primary behavior; translator built from the vendored wheels plus PyPI |
 | MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 18 deselected**, 54 s | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
 | MIMIC-IV demo | `uv run pytest -m real_data -rs` | not run: needs human approval, and is **blocked**: `mortality/in_icu/first_24h` is not future-only | n/a |
 | Full target dataset (name/revision: not selected) | not run | n/a | n/a |
