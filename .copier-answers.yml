@@ -1,0 +1,12 @@
+# This file is managed by Copier. Edit copier.yml or rerun Copier instead of editing it directly.
+_commit: 1c70b40
+_src_path: https://github.com/florian6973/MEDS_model_template.git
+author_email: ffp2106@cumc.columbia.edu
+author_name: Florent Pollet
+implementation_source: https://github.com/gkondas/femr_runner, https://github.com/McDermottHealthAI/aces-to-motor,
+    https://github.com/florian6973/meds-model-motor (preprocess/pretrain), https://proceedings.iclr.cc/paper_files/paper/2024/hash/b36554b97da741b1c48c9de05c73993e-Abstract-Conference.html
+model_description: MOTOR+ implemented against the minimal MEDS model contract.
+model_name: MOTOR+
+model_slug: motor_plus
+profile: zero_shot_materialized
+uses_predicates: true
