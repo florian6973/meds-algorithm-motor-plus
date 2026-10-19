@@ -103,9 +103,12 @@ weakening), and aces-to-motor does not note it. A FEMR task head has no value-bi
 aces-to-motor needs `meds~=0.4.1` (ACES 0.7.3, numpy 2). femr 0.2.4 and meds_reader 0.1.16 pin
 `meds==0.3.3`, and femr's `nptyping` does not import under numpy 2, so a single resolution is
 unsatisfiable (measured).
-- **Model environment:** femr_runner's `uv.lock` pins.
+- **Model environment:** femr_runner's `uv.lock` pins, locked in this repository's `uv.lock` for Linux
+  (x86_64 and aarch64) and Python 3.12.
 - **Translator environment:** `src/motor_plus/translator_env/requirements.lock` (complete, installed
-  `--no-deps`) plus the vendored aces-relaxations wheel. `motor_plus.translator` provisions it with uv
+  `--no-deps`) plus the aces-to-motor (`0df3ccb`) and aces-relaxations (`8639ddd`) wheels vendored next
+  to it. Both McDermottHealthAI repositories are private, so nothing is fetched from them at install
+  time; `PROVENANCE.md` records the commits, build commands and MIT licenses. `motor_plus.translator` provisions it with uv
   into `~/.cache/motor_plus/translator-<digest>` (or `$MOTOR_PLUS_TRANSLATOR_ENV`), once, under a file
   lock. The two environments exchange only files.
 - **aces-relaxations pin:** aces-relaxations `main` was rewritten (PR #18) and no longer exports
@@ -224,6 +227,7 @@ once each, which is why PSS is the comparison value.
 - **`label_only` drops every criterion branch.** A criterion sharing codes with the label makes the
   decode wrong for every data distribution.
 - **femr 0.2.4 needs `num_proc >= 4`** in `convert_dataset` (`num_proc // 4`).
-- **The translator environment needs GitHub access** (private aces-to-motor) on first build, and the
-  aces-relaxations commit survives only as a vendored wheel.
+- **The two McDermottHealthAI packages exist here only as vendored wheels** (private repositories;
+  aces-relaxations `8639ddd` is no longer on any branch). Updating either means rebuilding its wheel
+  (`translator_env/PROVENANCE.md`).
 - **GPU path not exercised** on this host.
