@@ -1,7 +1,7 @@
 """A small MEDS cohort and ACES tasks that zero-shot MOTOR can actually be asked about.
 
-Adapted from florian6973/meds-model-motor @ ce686d0 `tests/fixtures.py`. MOTOR's structural
-requirements are unchanged, and each is a silent failure rather than an error when missing:
+FEMR imposes structural requirements a generic MEDS fixture does not have to meet, and each is a
+silent failure rather than an error when missing:
 
 * **A birth event per subject** (`femr.pat_utils.get_subject_birthdate` raises without one).
 * **One event per day.** Batching deduplicates codes within a day and the MOTOR prefit skips any
@@ -18,7 +18,7 @@ something MOTOR's *pre-training* objective -- time to the next occurrence of eac
   the prediction time is therefore predictable from whether it occurred before. The signal task asks
   exactly that.
 * `NOISE//EVENT` occurs on each odd day with the same probability in every subject, so its future is
-  independent of its past. The noise task asks whether it occurs in the next 7 days; no model can rank
+  independent of its past. The noise task asks whether it occurs in the next 30 days; no model can rank
   that, which makes it the negative control. No label is used to construct either result.
 
 Signal and noise days are disjoint (even vs odd day offsets), so the noise rate is identical in both
@@ -195,69 +195,49 @@ def build_zero_shot_dataset(
 
 
 def tiny_settings() -> dict[str, object]:
-    """Command arguments that make the full profile runnable on the fixture (test values only).
+    """Explicit test-scale overrides of femr_runner's configuration (its values stay the defaults).
 
-    Batching divides to a 32-event window in both `pretrain` and `infer`, which `infer` enforces.
+    Only sizes shrink: vocabulary, task head, window, architecture, steps. The window is 512 // 8 = 64
+    events in both `pretrain` and `predict` (which enforces parity). `num_proc` stays at 4: femr 0.2.4's
+    `convert_dataset` hands `num_proc // 4` to `datasets`, and anything below 4 becomes
+    `multiprocess.Pool(0)`. CPU throughout, so the suite exercises nothing CUDA-specific.
     """
     return {
-        "preprocess.vocab_size": 64,
-        "preprocess.num_tasks": 16,
-        "preprocess.num_bins": 4,
-        "preprocess.final_layer_size": 8,
-        "preprocess.task_min_fraction": 1e-6,
         "preprocess.convert_num_threads": 1,
-        "preprocess.num_threads": 1,
+        "pretrain.vocab_size": 64,
+        "pretrain.num_tasks": 16,
+        "pretrain.num_bins": 4,
+        "pretrain.final_layer_size": 8,
+        "pretrain.task_min_fraction": 1e-6,
+        "pretrain.tokens_per_batch": 512,
+        "pretrain.min_subjects_per_batch": 8,
+        "pretrain.num_proc": 4,
+        "pretrain.db_num_threads": 1,
         "pretrain.n_layers": 2,
         "pretrain.hidden_size": 32,
-        "pretrain.n_heads": 2,
         "pretrain.intermediate_size": 64,
+        "pretrain.n_heads": 2,
         "pretrain.attention_width": 16,
-        "pretrain.tokens_per_batch": 256,
-        "pretrain.min_subjects_per_batch": 8,
-        "pretrain.epochs": 1.0,
-        "pretrain.warmup_steps": 0,
+        "pretrain.num_train_epochs": 1.0,
         "pretrain.eval_steps": 5,
         "pretrain.save_steps": 5,
         "pretrain.logging_steps": 5,
-        "pretrain.early_stopping_patience": 0,
-        "pretrain.num_proc": 1,
-        # CPU, so the suite is reproducible anywhere. It therefore exercises nothing CUDA-specific.
+        "pretrain.early_stopping_patience": 3,
+        "pretrain.dataloader_num_workers": 0,
         "pretrain.device": "cpu",
-        "infer.tokens_per_batch": 256,
-        "infer.min_subjects_per_batch": 8,
-        "infer.num_proc": 1,
-        "infer.device": "cpu",
+        "predict.tokens_per_batch": 512,
+        "predict.min_subjects_per_batch": 8,
+        "predict.num_proc": 4,
+        "predict.device": "cpu",
     }
 
 
 def demo_settings() -> dict[str, object]:
-    """MEDS-DEV MIMIC-IV demo settings: meds-model-motor's measured demo configuration, zero-shot.
-
-    See meds-model-motor `tests/fixtures.demo_settings` for why each value is what it is (the demo
-    is dense; a 64-code vocabulary empties the MOTOR prefit; `num_proc=16` because `convert_dataset`
-    derives its parallelism as `(num_proc + 3) // 4`).
-    """
+    """MEDS-DEV MIMIC-IV demo: femr_runner's batching (16384 / 64, a 256-event window) and tokenizer
+    and task-head sizes, with a small architecture and a step budget, so it stays a smoke test."""
     settings = dict(tiny_settings())
-    settings.update(
-        {
-            "preprocess.vocab_size": 4096,
-            "preprocess.num_tasks": 256,
-            "preprocess.num_bins": 8,
-            "preprocess.final_layer_size": 64,
-            "preprocess.convert_num_threads": 16,
-            "preprocess.num_threads": 16,
-            "pretrain.tokens_per_batch": 16384,
-            "pretrain.min_subjects_per_batch": 2,
-            "pretrain.attention_width": 512,
-            "pretrain.hidden_size": 64,
-            "pretrain.intermediate_size": 128,
-            "pretrain.max_steps": 20,
-            "pretrain.eval_steps": 10,
-            "pretrain.save_steps": 10,
-            "pretrain.num_proc": 16,
-            "infer.tokens_per_batch": 16384,
-            "infer.min_subjects_per_batch": 2,
-            "infer.num_proc": 16,
-        }
-    )
+    for key in list(settings):
+        if key.startswith(("pretrain.vocab_size", "pretrain.num_tasks", "pretrain.num_bins", "pretrain.final_layer_size", "pretrain.task_min_fraction", "pretrain.tokens_per_batch", "pretrain.min_subjects_per_batch", "predict.tokens_per_batch", "predict.min_subjects_per_batch")):
+            del settings[key]
+    settings.update({"preprocess.convert_num_threads": 16, "pretrain.num_proc": 16, "pretrain.db_num_threads": 16, "predict.num_proc": 16})
     return settings

@@ -30,7 +30,7 @@ def test_slurm_dry_run_is_non_mutating():
             **os.environ,
             "PYTHONDONTWRITEBYTECODE": "1",
             # `submit.sh` calls `meds-model commands` by bare name; without the venv on PATH the gate
-            # would pass or fail on whether the caller had it activated (as in meds-model-motor).
+            # would pass or fail on whether the caller had it activated.
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
             # The zero-shot stages need the task and the index; a dry run only prints them.
             "MEDS_ROOT": "/data/meds",
@@ -41,6 +41,6 @@ def test_slurm_dry_run_is_non_mutating():
     )
     after = {p.relative_to(ROOT) for p in ROOT.rglob("*")}
     assert before == after
-    for command in MODEL_PROFILES["zero_shot_materialized"]:
+    for command in MODEL_PROFILES["zero_shot_direct"]:
         assert command.value in result.stdout
     assert "sbatch" in result.stdout

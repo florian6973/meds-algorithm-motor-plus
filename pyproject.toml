@@ -9,64 +9,59 @@ description = "MOTOR+ (zero-shot MOTOR via aces-to-motor) implemented against th
 requires-python = ">=3.12"
 # Two environments, on purpose (IMPLEMENTATION_REPORT.md, "Two environments").
 #
-# This is the *model* environment: FEMR, meds_reader and torch at exactly the version set
-# florian6973/meds-model-motor @ ce686d0 runs with (femr_runner @ 0890ff2's uv.lock). The ACES-side
-# translator, aces-to-motor, requires `meds~=0.4.1`, while FEMR and meds_reader both pin
-# `meds==0.3.3`, so the two cannot share one environment without overriding upstream pins. The
-# translator runs in its own pinned environment (`src/motor_plus/translator_env/requirements.lock`),
-# which `motor_plus.translator` provisions with `uv`. That is the split aces-to-motor prescribes:
-# "Inference is owned by the model's own environment, not this package."
+# This is the *model* environment, pinned to gkondas/femr_runner @ 0890ff2's uv.lock -- the version set
+# a MOTOR pre-training run on MIMIC has completed with. Its pyproject explains two of the pins:
 #
-# The pins inherited from meds-model-motor are not preferences:
+#   torch==2.10.0        xformers 0.0.35 has a CUDA binary built only for torch 2.10.0+cu128; a newer
+#   xformers==0.0.35     torch breaks the ABI.
+#   transformers<4.51    >= 4.52 always builds from_pretrained models on the meta device, which breaks
+#                        femr 0.2.4's MOTORTaskHead.__init__; >= 5 additionally requires FEMRModel to
+#                        call self.post_init(), which it never does. The lock resolves 4.50.3.
 #
-#   transformers   >= 4.52 builds `from_pretrained` models on the meta device, which breaks
-#                  femr 0.2.4's MOTORTaskHead.__init__ (it assigns a real tensor into
-#                  `task_layer.bias.data` on a freshly constructed Linear); >= 5 additionally
-#                  requires FEMRModel to call `self.post_init()`, which it never does.
-#   xformers       0.0.35's published CUDA binary is built for torch 2.10.0+cu128 only, so a
-#   torch          newer torch breaks its ABI. The two move together or not at all.
-#   numpy          femr 0.2.4 depends on nptyping 2.4.1, which does not import under numpy >= 2.
+# The rest are the lock's resolved versions, pinned so this environment *is* femr_runner's. Omitted
+# from femr_runner's dependencies: wandb (experiment logging; the Trainer reports nowhere here),
+# hydra-core (femr_runner's CLI config layer) and ruff (a dev tool).
 #
-# docs/FULL_RUN.md records how to obtain meds_reader, torch_hawk and xformers on a host with no
-# published wheel for them.
+# The ACES-side translator, aces-to-motor, requires `meds~=0.4.1`, while femr 0.2.4 and meds_reader
+# 0.1.16 pin `meds==0.3.3`; it runs in its own pinned environment
+# (`src/motor_plus/translator_env/requirements.lock`), provisioned by `motor_plus.translator` with uv.
+#
+# linux-aarch64 has no published wheels for meds_reader, torch_hawk or xformers; install them from a
+# locally built wheelhouse (`UV_FIND_LINKS`, or `MOTOR_WHEELHOUSE` for the MEDS-DEV gate).
 dependencies = [
   "pyyaml>=6",
-  # Not PyPI 0.2.4: two fixes landed after that release. `convert_dataset` computes
-  # `num_proc // 4`, so any call with `num_proc < 4` reaches `datasets` with 0 and dies in
-  # `multiprocess.Pool(0)`; and `MOTORTask.add_event` returns early on the preliminary pass
-  # before computing its survival targets, so the preliminary label count disagrees with the
-  # real one.
-  "femr @ git+https://github.com/som-shahlab/femr@a67aad87c44c4ec9581c65d079287b27ceb391fc",
+  "femr==0.2.4",
   "meds==0.3.3",
-  "meds-reader>=0.1.16,<0.2",
+  "meds-reader==0.1.16",
   "torch==2.10.0",
   "torch-hawk==0.0.8",
   "transformers==4.50.3",
   "xformers==0.0.35",
-  "datasets>=3,<6",
-  "accelerate>=1",
-  "polars>=1",
-  "numpy>=1.26,<2",
-  "scipy>=1.11",
-  # pyarrow >= 25 refuses to import under numpy < 2 ("pyarrow requires NumPy 2.0 or newer") without
-  # declaring it, so an unbounded pin resolves to a version this stack cannot import [measured].
-  # femr_runner @ 0890ff2's uv.lock runs pyarrow 24.0.0 with numpy 1.26.4.
-  "pyarrow>=15,<25",
+  "datasets==5.0.0",
+  "accelerate==1.14.0",
+  "tokenizers==0.21.4",
+  "safetensors==0.8.0",
+  "huggingface-hub==0.36.2",
+  "polars==1.42.0",
+  "numpy==1.26.4",
+  "scipy==1.17.1",
+  "pyarrow==24.0.0",
+  "pandas==3.0.3",
+  "scikit-learn==1.9.0",
+  "msgpack==1.2.1",
+  "dill==0.4.1",
+  "multiprocess==0.70.19",
   # Provisions the translator environment. A dependency rather than an assumption about the host,
   # because MEDS-DEV runs this package in a fresh virtualenv.
   "uv>=0.8",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "polars>=1", "pyarrow>=15,<25", "meds-evaluation"]
+test = ["pytest>=8", "meds-evaluation"]
 
 [project.scripts]
 meds-model = "motor_plus.__main__:main"
 meds-model-add-to-meds-dev = "meds_model_contract.meds_dev:main"
-
-[tool.hatch.metadata]
-# `femr` is pinned to a git revision, which hatchling refuses to record as a dependency without this.
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 # `src/motor_plus/translator_env/` (the translator lock and the vendored aces-relaxations wheel) is
@@ -79,5 +74,4 @@ markers = [
   "meds_dev: opt-in end-to-end execution through MEDS-DEV",
   "real_data: opt-in MIMIC-IV demo end-to-end conformance",
   "slow: integration tests that create isolated environments or run a full model profile",
-  "gpu: opt-in execution on a CUDA device -- a different code path, not a faster one",
 ]

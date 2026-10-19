@@ -41,38 +41,29 @@ def run_profile(
     pretrained_dir=None,
     data_dir=None,
 ):
-    """Run the real `preprocess_data -> pretrain -> infer -> predict` chain.
+    """Run the real `preprocess_data -> pretrain -> predict` chain.
 
     Commands are dispatched through `ModelRepository`, the object `meds-model` uses, so the registered
     implementations run rather than their internals. `data_dir` / `pretrained_dir` reuse earlier
     artifacts, which is how the primary-behavior test asks two tasks of one pre-trained backbone.
     """
-    import pytest
-
     from meds_model_contract import ModelRepository
     from motor_plus.commands import COMMANDS
-    from motor_plus.femr_backend import BackendUnavailable, require_backend
 
     from .fixtures import tiny_settings
 
-    try:
-        require_backend()
-    except BackendUnavailable as unavailable:
-        pytest.skip(f"femr_backend: {unavailable}")
-
-    repository = ModelRepository("zero_shot_materialized", COMMANDS)
+    repository = ModelRepository("zero_shot_direct", COMMANDS)
     root = Path(tmp_path)
     settings = {**tiny_settings(), **(overrides or {})}
 
     def section(prefix):
         # Each command refuses another command's namespaced arguments, so the driver splits them.
         selected = {key: value for key, value in settings.items() if key.startswith(f"{prefix}.")}
-        if external_predicates_file is not None and prefix in {"preprocess", "infer", "predict"}:
+        if external_predicates_file is not None and prefix in {"preprocess", "predict"}:
             selected["external_predicates_file"] = str(external_predicates_file)
         return selected
 
     task = {"external_task_criteria_file": str(external_task_criteria_file)}
-    inference_subdir = f"inference/{Path(external_task_criteria_file).stem}"
     artifacts = {}
     artifacts["preprocess_data"] = Path(data_dir) if data_dir else repository.run(
         "preprocess_data",
@@ -92,26 +83,13 @@ def run_profile(
             "do_overwrite": True,
         },
     )
-    artifacts["infer"] = repository.run(
-        "infer",
-        {
-            **section("infer"),
-            **task,
-            "input_data_dir": str(artifacts["preprocess_data"]),
-            "input_pretrained_model_dir": str(artifacts["pretrain"]),
-            "external_labels_dir": str(external_labels_dir),
-            "splits": list(splits),
-            "output_inference_subdir": inference_subdir,
-            "do_overwrite": True,
-        },
-    )
     artifacts["predict"] = repository.run(
         "predict",
         {
             **section("predict"),
             **task,
             "input_data_dir": str(artifacts["preprocess_data"]),
-            "input_inference_subdir": inference_subdir,
+            "input_pretrained_model_dir": str(artifacts["pretrain"]),
             "external_labels_dir": str(external_labels_dir),
             "splits": list(splits),
             "output_predictions_dir": str(root / f"predictions-{Path(external_task_criteria_file).stem}"),
@@ -151,8 +129,8 @@ def run_e2e(tmp_path, **inputs):
 def prepare_meds_dev_run(meds_dev, tmp_path):
     """Drive the whole profile through MEDS-DEV's isolated model environment.
 
-    `mode=full` runs unsupervised-train (preprocess, pretrain), then supervised-predict (infer,
-    predict), threading `model_initialization_dir` between them. The task reaches the model as
+    `mode=full` runs unsupervised-train (preprocess, pretrain), then supervised-predict (predict),
+    threading `model_initialization_dir` between them. The task reaches the model as
     `{task_criteria_path}` (MEDS-DEV PR #330's explicit `task_criteria_path` argument, since the
     fixture task is not registered in MEDS-DEV).
     """
@@ -183,14 +161,13 @@ def _export_settings(settings):
     """Put test-scale settings where `model.yaml`'s `${oc.env:MOTOR_PLUS_*_ARGS,''}` suffixes read them.
 
     MEDS-DEV formats commands with its own template variables only, so this is how the gate runs a
-    laptop-sized architecture while `model.yaml` keeps the command strings a real user runs. As in
-    meds-model-motor, `MOTOR_WHEELHOUSE` adds locally built wheels to `UV_FIND_LINKS` for hosts with
+    laptop-sized architecture while `model.yaml` keeps the command strings a real user runs.
+    `MOTOR_WHEELHOUSE` adds locally built wheels to `UV_FIND_LINKS` for hosts with
     no published `meds_reader` / `torch_hawk` / `xformers` wheels.
     """
     for prefix, variable in (
         ("preprocess", "MOTOR_PLUS_PREPROCESS_ARGS"),
         ("pretrain", "MOTOR_PLUS_PRETRAIN_ARGS"),
-        ("infer", "MOTOR_PLUS_INFER_ARGS"),
         ("predict", "MOTOR_PLUS_PREDICT_ARGS"),
     ):
         selected = [f"{key}={value}" for key, value in settings.items() if key.startswith(f"{prefix}.")]
@@ -207,7 +184,6 @@ def validate_prediction_schema(predictions) -> None:
 
     `PredictionSchema` needs meds-evaluation >= 0.0.4, which needs meds >= 0.4; FEMR and MEDS-DEV
     pin meds == 0.3.3. `validate_binary_classification_schema` enforces the same fields and types.
-    (Reasoning from meds-model-motor `tests/e2e.validate_prediction_schema`.)
     """
     import meds_evaluation.schema as schema
 

@@ -14,10 +14,10 @@ piecewise-constant hazard over MOTOR's time bins in the layout aces-to-motor's `
 | `codes`              | `(C,)`       | the code order of `rates`                                        |
 | `marginal_*`         | `(K,)`, ...  | only when the query needs it: the vocabulary-mean CDF on a grid  |
 
-The forward pass is femr_runner's `scripts/eval.py` (`head_logits`, and `match_logits_to_rows` via
-`femr_backend.assign_positions`), on the batching and position-alignment machinery that
-florian6973/meds-model-motor validated. The arithmetic below the forward pass is pure numpy so the
-fidelity-critical part -- the base-2 convention and the bin integration -- is tested without FEMR.
+The forward pass is gkondas/femr_runner's `scripts/eval.py`, unchanged (`femr_runner.run_inference`:
+LabeledSubjectTask batches at the 256-event training window, per-subject segment ids, bf16 autocast on
+CUDA, `head_logits`; then `match_logits_to_rows`). The arithmetic after the forward pass is pure numpy
+so the fidelity-critical part -- the base-2 convention and the bin integration -- is tested without FEMR.
 
 **Coverage.** A key can have no representation: its subject is absent from the database, or has no
 event at or before the prediction time. aces-to-motor's decode requires a hazard for every row, and
@@ -137,15 +137,6 @@ def write_bundle(
 # ---------------------------------------------------------------------------------------------
 
 
-def head_logits(head, features):
-    """`MOTORTaskHead.forward`'s logit path without its loss, as in femr_runner's `scripts/eval.py`.
-
-    Returns `(N, num_time_bins, num_tasks)` base-2 log hazards per second.
-    """
-    tif = head.final_layer(features).reshape(features.shape[0], head.num_time_bins, head.final_layer_size)
-    return head.task_layer(head.norm(tif)) + head.task_time_bias
-
-
 def compute(
     *,
     model,
@@ -159,96 +150,91 @@ def compute(
     settings,
     device,
 ) -> dict[str, Any]:
-    """Run the backbone and pre-training head over `index` and assemble the hazard arrays.
+    """Score `index` exactly as femr_runner's eval.py, then assemble the hazard arrays.
 
-    `index` is the bundle's keys-only frame. Rows are returned in `index` order; association with
-    keys is by `subject_id` / `prediction_time`, never by position, downstream.
+    `index` is the bundle's keys-only frame; rows are returned in its order, and association with keys
+    downstream is by `subject_id` / `prediction_time`, never by position.
     """
-    import torch
-
-    from . import femr_backend
+    from . import femr_runner
 
     task_index = motor_task.task_to_index_map
     missing = [code for code in codes if code not in task_index]
     if missing:
         raise ValueError(
             f"the query needs {len(missing)} code(s) MOTOR's task head does not carry: {missing[:5]}. "
-            "encode restricts predicates to the head's vocabulary, so this means the pretrained "
-            "artifact's metadata.json and its motor_task.pkl disagree"
+            "encode restricts predicates to the head's vocabulary, so the pretrained artifact's "
+            "metadata.json and its motor_task.pkl disagree"
         )
-    columns = [int(task_index[code]) for code in codes]
     bin_edges = check_bin_edges([float(value) for value in motor_task.time_bins])
     num_bins = len(bin_edges) - 1
-    grid = marginal_grid(grid_points) if needs_marginal else None
+    if int(model.task_model.num_time_bins) != num_bins:
+        raise ValueError(f"the task head has {model.task_model.num_time_bins} bins but motor_task.pkl defines {num_bins}")
+    num_tasks = len(task_index)
+    # The marginal needs every head column; otherwise only the query's (eval.py keeps only eval codes').
+    head_indices = list(range(num_tasks)) if needs_marginal else [int(task_index[code]) for code in codes]
+    local = {head: position for position, head in enumerate(head_indices)}
+    code_columns = [local[int(task_index[code])] for code in codes]
 
-    rows = index.height
-    rates = np.full((rows, len(codes), num_bins), np.nan, dtype=np.float64)
-    marginal_on_grid = np.full((rows, grid_points), np.nan) if needs_marginal else None
-    marginal_inf = np.full(rows, np.nan) if needs_marginal else None
-
-    processor, batches, dropped = femr_backend.build_label_batches(
+    _, processor = femr_runner.build_label_processor(index, tokenizer)
+    label_subjects = set(int(value) for value in index["subject_id"].to_list())
+    sids, times, logits = femr_runner.run_inference(
         database,
-        tokenizer,
-        index,
-        tokens_per_batch=settings.tokens_per_batch,
-        min_subjects_per_batch=settings.min_subjects_per_batch,
-        num_proc=settings.num_proc,
+        model,
+        processor,
+        label_subjects,
+        head_indices,
+        settings.tokens_per_batch,
+        settings.min_subjects_per_batch,
+        settings.num_proc,
+        device,
     )
-    positions = femr_backend.scan_positions(batches)
-    assignment, gap_days = femr_backend.assign_positions(index, positions)
-    grouped = femr_backend.group_by_batch(assignment, positions)
-    batches.set_format("pt")
-
-    head = model.task_model
-    if int(head.num_time_bins) != num_bins:
-        raise ValueError(f"the task head has {head.num_time_bins} bins but motor_task.pkl defines {num_bins}")
-    selected_columns = torch.as_tensor(columns, dtype=torch.long, device=device)
-
-    with torch.no_grad():
-        for ordinal, collated in femr_backend.iterate_batches(processor, batches, sorted(grouped)):
-            features = femr_backend.transformer_only_forward(model, collated, device)
-            position_indices, row_ids = grouped[ordinal]
-            chosen = features[torch.as_tensor(position_indices, dtype=torch.long, device=device)]
-            logits = head_logits(head, chosen).float()
-            row_index = np.asarray(row_ids)
-            rates[row_index] = rates_from_logits(logits.index_select(2, selected_columns).cpu().numpy())
-            if needs_marginal:
-                on_grid, at_inf = mean_cdf(rates_from_logits(logits.cpu().numpy()), bin_edges, grid)
-                marginal_on_grid[row_index] = on_grid
-                marginal_inf[row_index] = at_inf
-
-    # Every assigned row's batch was run above, so assignment is the scored set. (Not a NaN probe on
-    # `rates`: a query whose every predicate fell outside the vocabulary carries no code columns.)
-    scored = assignment >= 0
+    row_idx = femr_runner.match_logits_to_rows(index, sids, times)
+    scored = row_idx >= 0
     if not scored.any():
         raise ValueError("no requested key has a representation; nothing to fall back from")
+
+    rows = index.height
+    all_rates = rates_from_logits(logits)  # (S, columns, B)
+    rates = np.empty((rows, len(codes), num_bins), dtype=np.float64)
+    rates[scored] = all_rates[row_idx[scored]][:, code_columns, :]
+    marginal = None
+    if needs_marginal:
+        grid = marginal_grid(grid_points)
+        on_grid_scored, inf_scored = mean_cdf(all_rates, bin_edges, grid)
+        on_grid = np.empty((rows, grid_points))
+        at_inf = np.empty(rows)
+        on_grid[scored] = on_grid_scored[row_idx[scored]]
+        at_inf[scored] = inf_scored[row_idx[scored]]
     fallback_rows = int((~scored).sum())
     if fallback_rows:
         rates[~scored] = rates[scored].mean(axis=0)
         if needs_marginal:
-            marginal_on_grid[~scored] = marginal_on_grid[scored].mean(axis=0)
-            marginal_inf[~scored] = marginal_inf[scored].mean()
+            on_grid[~scored] = on_grid[scored].mean(axis=0)
+            at_inf[~scored] = at_inf[scored].mean()
+    if needs_marginal:
+        marginal = (grid, on_grid, at_inf)
 
-    finite_gaps = gap_days[np.isfinite(gap_days)]
+    pred_epoch = index["prediction_time"].dt.epoch("s").to_numpy()
+    gaps = (pred_epoch[scored] - times[row_idx[scored]]) / 86400.0
     return {
         "rates": rates,
         "bin_edges_s": bin_edges,
-        "marginal": None if not needs_marginal else (grid, marginal_on_grid, marginal_inf),
+        "marginal": marginal,
         "stats": {
             "rows": rows,
             "scored_by_model": int(scored.sum()),
             "fallback_rows": fallback_rows,
             "fallback_policy": "population_mean_hazard_over_scored_rows",
-            "subjects_absent_from_database": len(dropped),
+            "subjects_absent_from_database": len(label_subjects - set(database)),
             "codes": list(codes),
-            "head_columns": columns,
+            "head_columns": [int(task_index[code]) for code in codes],
             "num_time_bins": num_bins,
             "needs_marginal": bool(needs_marginal),
             "marginal_grid_points": grid_points if needs_marginal else None,
             "representation_gap_days": {
-                "median": float(np.median(finite_gaps)) if finite_gaps.size else None,
-                "p99": float(np.percentile(finite_gaps, 99)) if finite_gaps.size else None,
-                "max": float(finite_gaps.max()) if finite_gaps.size else None,
+                "median": float(np.median(gaps)) if gaps.size else None,
+                "p99": float(np.percentile(gaps, 99)) if gaps.size else None,
+                "max": float(gaps.max()) if gaps.size else None,
             },
         },
     }

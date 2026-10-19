@@ -37,12 +37,12 @@ pytestmark = pytest.mark.slow
 # Enough pre-training for MOTOR's own objective to learn a code's recurrence on a 200-subject cohort.
 # Test settings only; the real defaults live in `src/motor_plus/config.py`. Measured on CPU: ~3 minutes.
 BEHAVIOR_SETTINGS = {
-    "preprocess.final_layer_size": 32,
+    "pretrain.final_layer_size": 32,
     "pretrain.hidden_size": 64,
     "pretrain.n_heads": 4,
     "pretrain.intermediate_size": 128,
     "pretrain.learning_rate": 1e-3,
-    "pretrain.epochs": 10.0,
+    "pretrain.num_train_epochs": 10.0,
 }
 
 # With 160 held-out rows the standard error of a chance AUROC is about 0.05. Neither number is a

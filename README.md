@@ -7,11 +7,12 @@ training.
 
 | Stage | What runs | Where |
 |---|---|---|
-| `preprocess_data`, `pretrain` | MOTOR on FEMR, vendored from [meds-model-motor](https://github.com/florian6973/meds-model-motor) @ `ce686d0` | model environment |
-| `infer` | aces-to-motor **encode** (task + label-blind index -> query), then the hazards runner (MOTOR's pre-training head -> `hazards.npz`), plus `relaxations.yaml` | translator env, then model env |
-| `predict` | semantics-digest check, aces-to-motor **decode** -> MEDS-evaluation predictions | translator env |
+| `preprocess_data`, `pretrain` | MOTOR on FEMR, ported from [femr_runner](https://github.com/gkondas/femr_runner) @ `0890ff2` (`meds_reader_convert.sh`, `flat_ont.py`, `train.py`) with its configuration as defaults; a femr_runner checkpoint can be adopted | model environment |
+| `predict` | aces-to-motor **encode** (task + label-blind index -> query), femr_runner `eval.py` scoring (MOTOR's pre-training head -> `hazards.npz`), aces-to-motor **decode** -> MEDS-evaluation predictions, with the bundle and `relaxations.yaml` published next to them | translator env, model env, translator env |
 
-**Two environments.** aces-to-motor needs `meds 0.4`, while FEMR and `meds_reader` pin `meds 0.3.3`. So
+Profile: **`zero_shot_direct`**. MOTOR answers the query directly (hazards); it generates no futures.
+
+**Two environments.** aces-to-motor needs `meds 0.4`, while femr 0.2.4 and `meds_reader` pin `meds 0.3.3`. So
 `motor_plus.translator` provisions aces-to-motor in its own pinned environment
 (`src/motor_plus/translator_env/requirements.lock`, built with `uv` on first use, cached under
 `~/.cache/motor_plus/`), and the two exchange only files. See `IMPLEMENTATION_REPORT.md`.
@@ -19,14 +20,17 @@ training.
 ```bash
 # aarch64 hosts: point UV_FIND_LINKS / MOTOR_WHEELHOUSE at locally built meds_reader/torch_hawk/xformers wheels
 uv venv --python 3.12 && uv pip install -e ".[test]"
-meds-model infer input_data_dir=... input_pretrained_model_dir=... external_labels_dir=... \
+meds-model preprocess_data external_meds_dir=<meds> output_data_dir=run/data
+meds-model pretrain input_data_dir=run/data output_pretrained_model_dir=run/pretrained
+#   or adopt a femr_runner checkpoint: pretrain.adopt_motor_model_dir=<motor_model> pretrain.adopt_checkpoint_dir=<tmp_trainer/run>
+meds-model predict input_data_dir=run/data input_pretrained_model_dir=run/pretrained external_labels_dir=<labels> \
   external_task_criteria_file=task.yaml external_predicates_file=predicates.yaml splits=[held_out] \
-  output_inference_subdir=inference/<task>
+  output_predictions_dir=run/predictions/<task>
 ```
 
 The rest of this README is the template's.
 
-This repository implements the **`zero_shot_materialized`** model profile under version 2 of the minimal MEDS model
+This repository implements the **`zero_shot_direct`** model profile under version 2 of the minimal MEDS model
 contract. The contract standardizes MEDS input, command meanings and arguments, artifact envelopes,
 final predictions, measurements, MEDS-DEV packaging, and operational interfaces. The model owns every
 computational choice and every intermediate payload.
@@ -34,7 +38,7 @@ computational choice and every intermediate payload.
 ## Model profile commands
 
 ```text
-preprocess_data -> pretrain -> infer -> predict
+preprocess_data -> pretrain -> predict
 ```
 
 ```bash
@@ -63,7 +67,7 @@ Read [AGENTS.md](AGENTS.md), [SPEC.md](SPEC.md), and
 files. The implementation source recorded when this repository was generated is:
 
 ```text
-https://github.com/gkondas/femr_runner, https://github.com/McDermottHealthAI/aces-to-motor, https://github.com/florian6973/meds-model-motor (preprocess/pretrain), https://proceedings.iclr.cc/paper_files/paper/2024/hash/b36554b97da741b1c48c9de05c73993e-Abstract-Conference.html
+https://github.com/gkondas/femr_runner, https://github.com/McDermottHealthAI/aces-to-motor, https://proceedings.iclr.cc/paper_files/paper/2024/hash/b36554b97da741b1c48c9de05c73993e-Abstract-Conference.html
 ```
 
 The model-owned surface is `src/motor_plus/commands.py`, command configuration, `model.yaml`, and
