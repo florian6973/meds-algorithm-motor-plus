@@ -1,6 +1,30 @@
 # MOTOR+
 
-MOTOR+ implemented against the minimal MEDS model contract.
+MOTOR used **zero-shot**: one pre-trained MOTOR backbone answers an arbitrary future-only ACES task
+from its pre-training time-to-event head, through
+[aces-to-motor](https://github.com/McDermottHealthAI/aces-to-motor)'s reduction, with no task-specific
+training.
+
+| Stage | What runs | Where |
+|---|---|---|
+| `preprocess_data`, `pretrain` | MOTOR on FEMR, vendored from [meds-model-motor](https://github.com/florian6973/meds-model-motor) @ `ce686d0` | model environment |
+| `infer` | aces-to-motor **encode** (task + label-blind index -> query), then the hazards runner (MOTOR's pre-training head -> `hazards.npz`), plus `relaxations.yaml` | translator env, then model env |
+| `predict` | semantics-digest check, aces-to-motor **decode** -> MEDS-evaluation predictions | translator env |
+
+**Two environments.** aces-to-motor needs `meds 0.4`, while FEMR and `meds_reader` pin `meds 0.3.3`. So
+`motor_plus.translator` provisions aces-to-motor in its own pinned environment
+(`src/motor_plus/translator_env/requirements.lock`, built with `uv` on first use, cached under
+`~/.cache/motor_plus/`), and the two exchange only files. See `IMPLEMENTATION_REPORT.md`.
+
+```bash
+# aarch64 hosts: point UV_FIND_LINKS / MOTOR_WHEELHOUSE at locally built meds_reader/torch_hawk/xformers wheels
+uv venv --python 3.12 && uv pip install -e ".[test]"
+meds-model infer input_data_dir=... input_pretrained_model_dir=... external_labels_dir=... \
+  external_task_criteria_file=task.yaml external_predicates_file=predicates.yaml splits=[held_out] \
+  output_inference_subdir=inference/<task>
+```
+
+The rest of this README is the template's.
 
 This repository implements the **`zero_shot_materialized`** model profile under version 2 of the minimal MEDS model
 contract. The contract standardizes MEDS input, command meanings and arguments, artifact envelopes,

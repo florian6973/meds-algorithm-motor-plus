@@ -9,6 +9,7 @@ implementation guide:
 | -------------------------------------- | ------------------ | ------------------------------ |
 | require_bounding_events + normalize    | label_preserving   | exact                          |
 | vocabulary restriction                 | model_assumption   | exact / unknown (see below)    |
+| value bounds dropped (label / bound)   | approximation      | weakening / strengthening      |
 | out-of-vocabulary predicate (marginal) | model_assumption   | unknown                        |
 | conditional independence (label_only)  | model_assumption   | unknown                        |
 | TTE stationarity                       | model_assumption   | unknown                        |
@@ -88,6 +89,21 @@ def build(encode_result: dict[str, Any]) -> RelaxationLedger:
     vocabulary = _vocabulary_step(encode_result.get("vocabulary_restriction") or {})
     if vocabulary is not None:
         steps.append(vocabulary)
+    # Value bounds the task head cannot express. Dropping one widens the predicate's event set: on the
+    # label that admits more positives (a weakening); on a window's bounding event the bound fires
+    # earlier, shortening the window (a strengthening). Criteria predicates are omitted: `label_only`
+    # already drops their branches.
+    constrained = encode_result.get("value_constrained_predicates") or {}
+    for role, direction in (("label", "weakening"), ("bound", "strengthening")):
+        if constrained.get(role):
+            steps.append(
+                {
+                    "name": f"drop_value_constraints_{role}",
+                    "kind": "approximation",
+                    "direction": direction,
+                    "detail": f"value bounds of {constrained[role]} dropped: MOTOR's task head has codes, not value bins",
+                }
+            )
     referenced = set(encode_result.get("referenced_predicates") or [])
     for note in encode_result.get("notes") or []:
         # aces-to-motor notes every unmatched predicate, including ones that only selected the cohort

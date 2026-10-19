@@ -58,3 +58,17 @@ def test_a_narrowed_predicate_makes_the_restriction_inexact():
     built = ledger.build(result)
     assert not built.exact
     assert next(step for step in built.steps if step["name"] == "restrict_to_vocabulary")["direction"] == "unknown"
+
+
+def test_dropped_value_bounds_are_a_directed_approximation():
+    """`abnormally_low_sodium` (< 135) read as "any sodium" admits more positives: a weakening."""
+    result = {
+        **EXACT_SINGLE_CODE,
+        "value_constrained_predicates": {"label": ["abnormally_low_sodium_1"], "bound": ["low_map"], "criteria": ["x"]},
+    }
+    built = ledger.build(result)
+    steps = {step["name"]: step for step in built.steps}
+    assert steps["drop_value_constraints_label"]["direction"] == "weakening"
+    assert steps["drop_value_constraints_bound"]["direction"] == "strengthening"
+    assert "drop_value_constraints_criteria" not in steps
+    assert not built.exact

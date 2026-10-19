@@ -24,8 +24,8 @@ def _plain_code_set(code) -> set[str] | None:
     return None
 
 
-def _referenced_plain_predicates(normalized) -> set[str]:
-    """Plain predicates the normalized task actually uses: label, criteria, and event-bound endpoints.
+def _predicate_roles(normalized) -> dict[str, set[str]]:
+    """Plain predicates the normalized task uses, by role: `label`, `bound` (event endpoints), `criteria`.
 
     Normalisation discards everything before the prediction time, including the trigger, which is
     replaced by a synthetic `index_event`. Predicates that only selected the cohort upstream -- the
@@ -36,17 +36,17 @@ def _referenced_plain_predicates(normalized) -> set[str]:
 
     from aces_relaxations import leaf_predicates
 
-    names: set[str] = set()
+    roles: dict[str, set[str]] = {"label": set(), "bound": set(), "criteria": set()}
     for window in normalized.windows.values():
         if window.label:
-            names.add(window.label)
-        names.update((window.has or {}).keys())
+            roles["label"].add(window.label)
+        roles["criteria"].update((window.has or {}).keys())
         for endpoint in (window.start, window.end):
-            names.update(re.findall(r"(?:->|<-)\s*([A-Za-z_][\w]*)", str(endpoint or "")))
-    plain: set[str] = set()
-    for name in names - {"index_event"}:
-        plain |= set(leaf_predicates(normalized, name))
-    return plain
+            roles["bound"].update(re.findall(r"(?:->|<-)\s*([A-Za-z_][\w]*)", str(endpoint or "")))
+    return {
+        role: set().union(*(set(leaf_predicates(normalized, name)) for name in names - {"index_event"}))
+        for role, names in roles.items()
+    }
 
 
 def encode(request: dict) -> dict:
@@ -62,7 +62,20 @@ def encode(request: dict) -> dict:
     if set(index.columns) != {"subject_id", "prediction_time"}:
         raise ValueError(f"the encode index must carry keys only, got columns {index.columns}")
     options = request.get("options") or {}
-    referenced = _referenced_plain_predicates(normalize(task_cfg, allow_end_rooted=options.get("allow_end_rooted", True)))
+    roles = _predicate_roles(normalize(task_cfg, allow_end_rooted=options.get("allow_end_rooted", True)))
+    referenced = set().union(*roles.values())
+    # `restrict_to_vocabulary` drops `value_min` / `value_max` (its default, a documented weakening),
+    # and aces-to-motor does not note it: a MOTOR task head carries codes, not value bins. Recorded
+    # here, by role, so the ledger can state its direction.
+    value_constrained = {
+        role: sorted(
+            name
+            for name in names
+            if task_cfg.plain_predicates[name].value_min is not None
+            or task_cfg.plain_predicates[name].value_max is not None
+        )
+        for role, names in roles.items()
+    }
 
     # What the vocabulary restriction did to each predicate the answered quantity depends on,
     # recorded before `encode` rewrites the configuration. A literal code set that loses members is a
@@ -86,6 +99,7 @@ def encode(request: dict) -> dict:
     payload = encoded.payload
     return {
         "referenced_predicates": sorted(referenced),
+        "value_constrained_predicates": value_constrained,
         "decoded_quantity": payload.describe(),
         "kind": payload.kind,
         "label": str(payload.label),
