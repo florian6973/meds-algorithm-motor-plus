@@ -281,6 +281,10 @@ def demo_subset_settings() -> dict[str, object]:
             "pretrain.eval_steps": 5,
             "pretrain.save_steps": 5,
             "pretrain.logging_steps": 1,
+            # femr_runner's devices (the Trainer's choice; eval.py's cuda), each falling back to CPU
+            # without CUDA. On the DGX this runs in the GPU environment (docs/GPU_DGX.md).
+            "pretrain.device": "auto",
+            "predict.device": "cuda",
         }
     )
     return settings
