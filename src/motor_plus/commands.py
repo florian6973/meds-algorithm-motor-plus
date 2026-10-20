@@ -43,6 +43,7 @@ from meds_model_contract import (
     CommandName,
     RelaxationLedger,
     TaskSpec,
+    attach_ground_truth,
     check_decoded,
     measured_artifact,
     read_index,
@@ -476,7 +477,7 @@ class Predict(Command):
                 .join(index, on=["subject_id", "prediction_time"], how="semi")
             )
             check_decoded(index, decoded)
-            written = _write_predictions(staging, decoded, labels_dir=labels_dir, threshold=settings.threshold)
+            written = _write_predictions(staging, decoded, labels_dir=labels_dir, splits=splits, threshold=settings.threshold)
             payload.update(
                 {
                     **written,
@@ -528,38 +529,26 @@ def _hazards(bundle, bundle_index, *, data_dir, pretrained_dir, encoded, setting
     return result["stats"]
 
 
-def _write_predictions(staging: Path, decoded: pl.DataFrame, *, labels_dir: Path, threshold: float) -> dict[str, Any]:
+def _write_predictions(staging: Path, decoded: pl.DataFrame, *, labels_dir: Path, splits, threshold: float) -> dict[str, Any]:
     """Assemble `predictions.parquet` in MEDS-evaluation's schema.
 
-    The probabilities are final before this reads anything but keys. MEDS-evaluation's schema requires
-    `boolean_value` (the ground truth) in the predictions file, so it is attached here by key -- the
-    only place in the zero-shot path that reads a label column, after the model's output is fixed. A
-    labels directory without `boolean_value` yields a file without it.
+    The probabilities are final before any label is read. meds-evaluation reads ground truth from the
+    predictions file, so `attach_ground_truth` (the contract's one sanctioned label read on the
+    prediction path, SPEC 2.2) joins `boolean_value` by key; on an unlabelled index it adds nothing.
     """
     frame = decoded.with_columns((pl.col("predicted_boolean_probability") >= threshold).alias("predicted_boolean_value"))
-    truth = _ground_truth(labels_dir)
+    frame = attach_ground_truth(frame, labels_dir, splits or None)
     columns = ["subject_id", "prediction_time"]
-    if truth is not None:
-        frame = frame.join(truth, on=["subject_id", "prediction_time"], how="left")
+    if "boolean_value" in frame.columns:
         columns.append("boolean_value")
     columns += ["predicted_boolean_value", "predicted_boolean_probability"]
     frame = frame.select(columns).sort("subject_id", "prediction_time")
     frame.write_parquet(staging / PREDICTIONS_FILE)
-    return {"written_keys": frame.height, "subjects": int(frame["subject_id"].n_unique()), "ground_truth_attached": truth is not None}
-
-
-def _ground_truth(labels_dir: Path) -> pl.DataFrame | None:
-    frames = []
-    for path in sorted(labels_dir.rglob("*.parquet")) if labels_dir.is_dir() else [labels_dir]:
-        if {"subject_id", "prediction_time", "boolean_value"} <= set(pl.read_parquet_schema(path)):
-            frames.append(pl.read_parquet(path, columns=["subject_id", "prediction_time", "boolean_value"]))
-    if not frames:
-        return None
-    return (
-        pl.concat(frames)
-        .with_columns(pl.col("subject_id").cast(pl.Int64), pl.col("prediction_time").cast(pl.Datetime("us")), pl.col("boolean_value").cast(pl.Boolean))
-        .unique(subset=["subject_id", "prediction_time"], keep="first")
-    )
+    return {
+        "written_keys": frame.height,
+        "subjects": int(frame["subject_id"].n_unique()),
+        "ground_truth_attached": "boolean_value" in frame.columns,
+    }
 
 
 COMMANDS = {

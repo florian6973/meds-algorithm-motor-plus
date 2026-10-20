@@ -570,7 +570,7 @@ requires-dist = [
     { name = "femr", specifier = "==0.2.4" },
     { name = "huggingface-hub", specifier = "==0.36.2" },
     { name = "meds", specifier = "==0.3.3" },
-    { name = "meds-evaluation", marker = "extra == 'test'" },
+    { name = "meds-evaluation", marker = "extra == 'test'", specifier = "==0.0.3" },
     { name = "meds-reader", specifier = "==0.1.16" },
     { name = "msgpack", specifier = "==1.2.1" },
     { name = "multiprocess", specifier = "==0.70.19" },

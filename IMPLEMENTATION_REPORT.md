@@ -20,8 +20,14 @@ full-data run has not been started.
     upstream; `src/motor_plus/aces_to_motor/PROVENANCE.md` lists the local changes.
   - McDermottHealthAI/aces-relaxations @ `adf435787169047c6e0de662461b4c0d9932608e` (main; vendored
     wheel, byte-identical to meds-model-everyquery's, so both translators share one normal form).
-  - Template: florian6973/MEDS_model_template branch `zero-shot-task-interface` (PR #29). Rendered at
-    an earlier commit; profile-dependent template files were re-synced from `a9b58dd`.
+  - Template: florian6973/MEDS_model_template branch `zero-shot-task-interface` (PR #29), updated with
+    `copier update --trust --vcs-ref zero-shot-task-interface` to `d349471`. Adopted from it: predictions
+    under `{output_dir}/predictions` with ground truth joined through `attach_ground_truth`,
+    `config_digest`, `E2EResult.predict_arguments`, split canaries (`tests.signal.add_split_canaries`)
+    checked absent from `fitted_codes(artifacts)` (tokenizer vocabulary, MOTOR task codes, metadata
+    vocabulary), the label-stripped predict rerun, meds-evaluation==0.0.3, and the slurm
+    `STAGES`/`SHARED_DIR`/`TASK_PREDICATES_FILE` config. Model-owned files (`commands.py`, `model.yaml`
+    env suffixes, this report) kept their customizations.
 
 ## Model profile choice
 
@@ -185,10 +191,10 @@ and would count it twice.
 
 | Suite/run | Exact command | Pass/skip counts | Coverage/result |
 |---|---|---|---|
-| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **19 passed, 2 skipped**, 444 s. Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within`; the aces-to-motor fork's suite (50 passed) in the translator environment |
+| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **18 passed, 2 skipped**, 395 s (after the template update; the separate schema test was folded into the template's e2e). Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within`; the aces-to-motor fork's suite (50 passed) in the translator environment |
 | CI (GitHub `ubuntu-latest`, x86_64, CPU, no secrets) | `uv sync --locked --extra test && uv run pytest -rs` | **19 passed, 2 skipped**, 173 s; https://github.com/florian6973/meds-model-motor-plus/actions/runs/39450109698 on `bf0bc33` | Same suite as Local; translator built from the vendored aces-relaxations wheel, the in-repo fork and PyPI |
-| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 20 deselected**, 82 s (on `bf0bc33`) | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
-| MIMIC-IV demo | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **0 passed, 1 timed out** (45-min timebox, exit 124) | Stalls in batch building; see "MIMIC-IV demo" |
+| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 19 deselected**, 79 s (after the template update) | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
+| MIMIC-IV demo | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **0 passed**; CPU and GPU attempts stopped at their timeboxes | Stalls in batch building (femr 0.2.4 itself, see diagnosis); see "MIMIC-IV demo" |
 | Full target dataset (name/revision: not selected) | not run | n/a | n/a |
 
 ### MIMIC-IV demo
@@ -241,12 +247,21 @@ Earlier attempts:
 | 4 | as 2, 5% of an epoch | stopped at the 45-minute timebox, still in batch building |
 | 5 | test scale, `num_proc=4` | stopped at its cap, still in batch building (one process at ~107% CPU) |
 | 6 | `demo_subset_settings` (above) | timed out at 45 minutes, in batch building |
+| 7 | as 6, on the GB10 GPU env (`docs/GPU_DGX.md`) | stopped after 15 minutes with no trainer directory, still in batch building |
+
+Diagnosis. femr_runner's own `scripts/train.py` batching (`get_tokenizer`, `get_motor_task`,
+`get_batches`, unmodified except for dropping `import wandb`), run as a plain process on the same
+converted demo database (80 train / 10 tuning subjects, 5,174 MOTOR tasks), also did not finish in the
+45-minute timebox (exit 124, max RSS 895 MB). Its four `datasets` workers sat at ~99% CPU each, so it is
+slow, not deadlocked. The stall is femr 0.2.4's exact-windowing batch construction on this host and
+data, not the MOTOR+ port, pytest, or the device.
 
 What the demo did validate on real data: MEDS-DEV extraction of the task, meds_reader conversion of the
 MEDS 0.4.1 demo, femr_runner's tokenizer and MOTOR prefit, and the translator. The task encodes on the
 demo's own task head, with the ledger in "Relaxation ledgers" above. Batching, training, scoring and key
 coverage on real data remain unverified on this host. femr_runner's full sizes, and a real demo pass,
-are deferred to the GPU / x86_64 run (published CUDA wheels).
+remain deferred: the GPU environment works (tiny pretrain + scoring on CUDA, `docs/GPU_DGX.md`), but
+batch building precedes the GPU and is the bottleneck.
 
 ## Review gates
 

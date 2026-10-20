@@ -57,7 +57,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "meds-evaluation"]
+# meds-evaluation is pinned to the version MEDS-DEV evaluates predictions with.
+test = ["pytest>=8", "meds-evaluation==0.0.3"]
 
 [project.scripts]
 meds-model = "motor_plus.__main__:main"

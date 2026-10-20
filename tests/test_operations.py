@@ -26,17 +26,16 @@ def test_slurm_dry_run_is_non_mutating():
         text=True,
         capture_output=True,
         check=True,
+        # Example values: the dry run only prints arguments, so the paths need not exist.
         env={
+            "MEDS_ROOT": "/example/meds",
+            "LABELS_DIR": "/example/labels",
+            "TASK_CRITERIA_FILE": "/example/task.yaml",
+            "PREDICATES_FILE": "/example/predicates.yaml",
             **os.environ,
             "PYTHONDONTWRITEBYTECODE": "1",
-            # `submit.sh` calls `meds-model commands` by bare name; without the venv on PATH the gate
-            # would pass or fail on whether the caller had it activated.
+            # `submit.sh` calls `meds-model commands` by bare name: put this venv first on PATH.
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
-            # The zero-shot stages need the task and the index; a dry run only prints them.
-            "MEDS_ROOT": "/data/meds",
-            "LABELS_DIR": "/data/labels",
-            "TASK_CRITERIA_FILE": "/data/tasks/task.yaml",
-            "PREDICATES_FILE": "/data/predicates.yaml",
         },
     )
     after = {p.relative_to(ROOT) for p in ROOT.rglob("*")}

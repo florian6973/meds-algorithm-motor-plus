@@ -1,5 +1,6 @@
 """Model-owned profile adapters plus shared MEDS-DEV MIMIC demo provisioning."""
 
+import dataclasses
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -17,6 +18,11 @@ class E2EResult:
     # The external inputs passed to the commands. Zero-shot profiles MUST include external_task_criteria_file
     # (and external_predicates_file when used) so tests can check which task each artifact answers.
     inputs: Mapping[str, Any] = field(default_factory=dict)
+    # The exact arguments the run passed to `predict`. The label-blindness check reruns `predict` with them
+    # on an index whose label columns are removed.
+    predict_arguments: Mapping[str, Any] | None = None
+    # The codes `tests.signal.add_split_canaries` placed in tuning and held-out subjects of the fixture.
+    canaries: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -86,23 +92,27 @@ def run_profile(
             "do_overwrite": True,
         },
     )
-    artifacts["predict"] = repository.run(
-        "predict",
-        {
-            **section("predict"),
-            **task,
-            "input_data_dir": str(artifacts["preprocess_data"]),
-            "input_pretrained_model_dir": str(artifacts["pretrain"]),
-            "external_labels_dir": str(external_labels_dir),
-            "splits": list(splits),
-            "output_predictions_dir": str(root / f"predictions-{Path(external_task_criteria_file).stem}"),
-            "do_overwrite": True,
-        },
-    )
+    predict_arguments = {
+        **section("predict"),
+        **task,
+        "input_data_dir": str(artifacts["preprocess_data"]),
+        "input_pretrained_model_dir": str(artifacts["pretrain"]),
+        "external_labels_dir": str(external_labels_dir),
+        "splits": list(splits),
+        "output_predictions_dir": str(root / f"predictions-{Path(external_task_criteria_file).stem}"),
+        "do_overwrite": True,
+    }
+    artifacts["predict"] = repository.run("predict", predict_arguments)
     inputs = {"external_meds_dir": str(external_meds_dir), "external_labels_dir": str(external_labels_dir), **task}
     if external_predicates_file is not None:
         inputs["external_predicates_file"] = str(external_predicates_file)
-    return E2EResult(artifacts=artifacts, labels_dir=Path(external_labels_dir), splits=list(splits), inputs=inputs)
+    return E2EResult(
+        artifacts=artifacts,
+        labels_dir=Path(external_labels_dir),
+        splits=list(splits),
+        inputs=inputs,
+        predict_arguments=predict_arguments,
+    )
 
 
 def run_e2e(tmp_path, **inputs):
@@ -120,8 +130,11 @@ def run_e2e(tmp_path, **inputs):
         overrides = inputs.pop("overrides", None)
         return run_profile(root / "run", base_settings=base, overrides=overrides, **inputs)
 
+    from .signal import add_split_canaries
+
     dataset = build_zero_shot_dataset(root / "dataset")
-    return run_profile(
+    canaries = add_split_canaries(dataset)
+    result = run_profile(
         root / "run",
         external_meds_dir=dataset,
         external_labels_dir=dataset / "task_labels" / "signal",
@@ -129,6 +142,30 @@ def run_e2e(tmp_path, **inputs):
         external_predicates_file=dataset / "predicates.yaml",
         splits=inputs.get("splits", ("held_out",)),
     )
+    return dataclasses.replace(result, canaries=canaries)
+
+
+def fitted_codes(artifacts: Mapping[str, Path]) -> set[str]:
+    """Return every code the model fitted a population statistic for: its vocabulary, frequency tables,
+    selected features, or bins.
+
+    The transductive-fitting check requires the split canaries to be absent from this set (SPEC section
+    2.1). MOTOR+ fits three code sets, all in `pretrain` and all on the training split: the hierarchical
+    tokenizer's vocabulary (`motor_model/dictionary.msgpack`), the MOTOR task head's codes
+    (`motor_model/motor_task.pkl`), and the aces-to-motor vocabulary derived from it (`metadata.json`).
+    """
+    import json
+    import pickle
+
+    import msgpack
+
+    pretrained = Path(artifacts["pretrain"])
+    dictionary = msgpack.unpackb((pretrained / "motor_model" / "dictionary.msgpack").read_bytes())
+    codes = {str(entry["code_string"]) for entry in dictionary["vocab"] if entry.get("code_string") is not None}
+    with open(pretrained / "motor_model" / "motor_task.pkl", "rb") as handle:
+        codes |= {str(code) for code in pickle.load(handle).task_to_index_map}
+    codes |= set(json.loads((pretrained / "metadata.json").read_text())["vocabulary"])
+    return codes
 
 
 def prepare_meds_dev_run(meds_dev, tmp_path):
@@ -182,21 +219,6 @@ def _export_settings(settings):
     if wheelhouse and Path(wheelhouse).is_dir():
         existing = os.environ.get("UV_FIND_LINKS")
         os.environ["UV_FIND_LINKS"] = f"{wheelhouse}{os.pathsep}{existing}" if existing else wheelhouse
-
-
-def validate_prediction_schema(predictions) -> None:
-    """Validate against whichever MEDS-evaluation API the installed version exposes.
-
-    `PredictionSchema` needs meds-evaluation >= 0.0.4, which needs meds >= 0.4; FEMR and MEDS-DEV
-    pin meds == 0.3.3. `validate_binary_classification_schema` enforces the same fields and types.
-    """
-    import meds_evaluation.schema as schema
-
-    align = getattr(schema, "PredictionSchema", None)
-    if align is not None:
-        align.align(predictions.to_arrow())
-        return
-    schema.validate_binary_classification_schema(predictions)
 
 
 def prepare_mimic_demo(meds_dev, tmp_path):
