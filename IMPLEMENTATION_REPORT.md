@@ -191,19 +191,21 @@ and would count it twice.
 
 | Suite/run | Exact command | Pass/skip counts | Coverage/result |
 |---|---|---|---|
-| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **18 passed, 2 skipped**, 395 s (after the template update; the separate schema test was folded into the template's e2e). Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within`; the aces-to-motor fork's suite (50 passed) in the translator environment |
+| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **20 passed, 2 skipped**, 423 s (after the template update, which folded the separate schema test into the template's e2e, plus the two femr patch tests). Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within`; the aces-to-motor fork's suite (50 passed) in the translator environment |
 | CI (GitHub `ubuntu-latest`, x86_64, CPU, no secrets) | `uv sync --locked --extra test && uv run pytest -rs` | **18 passed, 2 skipped**, 172 s; https://github.com/florian6973/meds-model-motor-plus/actions/runs/39478393535 on `3347942` | Same suite as Local; translator built from the vendored aces-relaxations wheel, the in-repo fork and PyPI |
-| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 19 deselected**, 79 s (after the template update) | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
-| MIMIC-IV demo | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **0 passed**; CPU and GPU attempts stopped at their timeboxes | Stalls in batch building (femr 0.2.4 itself, see diagnosis); see "MIMIC-IV demo" |
+| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 21 deselected**, 84 s | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
+| MIMIC-IV demo | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **1 passed, 21 deselected**, 35.5 s on the GB10 GPU env (2 train / 1 tuning pretraining subjects) | Full chain on real data: batching, training, CUDA scoring of all 6 held-out keys, ledger; see "MIMIC-IV demo" |
 | Full target dataset (name/revision: not selected) | not run | n/a | n/a |
 
 ### MIMIC-IV demo
 
-Approved by the user. **It validates execution only, and it did not complete.**
+Approved by the user. **Execution check at 1–2 subjects, scaling measured: the full chain passes on
+real data; the earlier stalls were a femr reducer bug at small subject counts plus quadratic batch
+building at demo scale.** It validates execution only, not performance.
 
 - **Data:** the shared MEDS-DEV MIMIC-IV demo built for this round
   (`/home/fpollet/.claude/jobs/9ec8b24e/tmp/shared/mimic-iv-demo`; MIMIC-IV 3.1:0.1.0, MEDS_transforms
-  ETL 0.6.2, MEDS 0.4.1).
+  ETL 0.6.2, MEDS 0.4.1). 100 subjects: train 80 (899,463 events), tuning 10 (76,169), held_out 10.
 - **Task:** MEDS-DEV `mortality/in_icu/first_24h` with MEDS-DEV's MIMIC-IV predicates, from MEDS-DEV
   PR #330 head `19a8aa3`.
 - **Cohort** (MEDS-DEV's extraction):
@@ -215,60 +217,118 @@ Approved by the user. **It validates execution only, and it did not complete.**
   | held_out | 6 | 4 | 0 |
 
   The held-out split has no positives, so AUROC is undefined on this demo regardless.
-- **Settings** (`tests/fixtures.demo_subset_settings`): femr_runner's tokenizer (12,000), task head
-  (8,192 tasks requested, 8 bins, final layer 512) and 256-event window; a small architecture (2 layers,
-  hidden 32); pretraining on the first **15 train and 5 tuning subjects** (by id) for 5 steps with one
-  evaluation; `num_proc=16`; `predict` on the full held-out split. CPU: this host's torch is
-  `2.10.0+cpu`, and its xformers wheel is a CPU build.
 
-Measured timeline of the final attempt (start 11:37:27, timeout 12:22:27):
+#### Execution check (pass)
 
-| Stage | Duration |
+`MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> .venv-gpu/bin/python -m pytest -m real_data -rs`
+on the GB10 GPU environment (`docs/GPU_DGX.md`) with `tests/fixtures.demo_subset_settings`:
+femr_runner's tokenizer (12,000), task head (8,192 tasks requested, 8 bins, final layer 512), 256-event
+window and exact windowing; small architecture (2 layers, hidden 32; 334,814 parameters); pretraining on
+the first **2 train and 1 tuning subjects** (by id; `MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS`) for 5
+steps with one evaluation; `predict` on the full held-out split.
+
+**1 passed in 40 s wall time** (pytest 33.7 s):
+
+| Stage | Result |
 |---|---|
-| MEDS-DEV label extraction | 7 s |
-| `preprocess_data` (meds_reader conversion, flat ontology) | 4.5 s (manifest) |
-| tokenizer on 15 train subjects | < 1 s |
-| MOTOR prefit (2,238 tasks found) | 0.2 s |
-| batch building (`convert_dataset`) | did not finish in 44 min 47 s; no training step reached |
+| tokenizer + MOTOR prefit (2 subjects) | 270 MOTOR tasks |
+| train batches | 7 batches from 2 subjects, 3.8 s |
+| tuning batches | 3 batches from 1 subject, 1.9 s |
+| training | 5 steps on CUDA, one evaluation, eval loss 1.522 |
+| scoring batches (LabeledSubjectTask, held_out) | 1 batch from 4 subjects / 6 labels, 0.4 s |
+| scoring | on `cuda`; 6/6 rows scored by the model, 0 fallback rows, 0 subjects absent; representation gap median 0.015 d, max 0.073 d |
+| key coverage | 6 requested = 6 written held-out keys (`assert_prediction_keys`) |
+| ledger | `exact: false`; steps below |
 
-**Bottleneck:** femr 0.2.4's `convert_dataset` (batch building), not training or scoring. On 15
-subjects it wrote no `datasets` cache in 45 minutes, while an earlier attempt with all 80 train subjects
-at the same `num_proc=16` did build its batches. That rules out data volume and points at a fork/thread
-interaction (pytest warned "This process is multi-threaded, use of fork() may lead to deadlocks"; femr
-hands `num_proc // 4` to `datasets`, which forks).
+Ledger of the run (decoded quantity `P(MEDS_DEATH before the first ICU_DISCHARGE//MICU, ICU_DISCHARGE//SICU
+or MEDS_DEATH after the prediction time)`; head columns 164, 251, 74): `rebase_on_prediction_time`
+(label-preserving, exact), `normalize` (label-preserving, exact), `restrict_to_vocabulary`, two
+`label_only` (dropped condition branches of the gap window), `tte_stationarity`,
+`unbounded_when_bound_never_occurs`, `shared_occurrence_draws` (all model assumptions, direction unknown).
 
-Earlier attempts:
+Why 2 subjects and not 1: with 1 train subject femr 0.2.4's hierarchical tokenizer keeps 1 `code`
+entry (every code is in 100% of subjects, so its entropy weight is 0), the MOTOR prefit finds no
+time-to-event samples, and `np.percentile` fails on an empty array (17 s). This is femr's design, not a
+stall. With 2 subjects the tokenizer keeps 482 codes.
+
+#### The small-subset stall: femr reducer bug (fixed)
+
+The first 2-subject attempt hung for 16 minutes with all 14 pool workers asleep on futexes, two worker
+processes defunct, and the parent blocked on a pipe read. Cause: femr 0.2.4's tokenizer reducer
+(`hierarchical_tokenizer.agg_statistics`) merges per-shard `age_stats` over the first operand's keys
+only. A meds_reader shard holding none of a filtered subset's subjects returns empty `age_stats`; when it
+is reduced first (completion order), every shard's age statistics are dropped, the saved dictionary has
+`age_stats: {}`, and the first `get_time_data` raises `KeyError: 'age'` inside a batching worker, which
+meds_reader's pool does not propagate. Reproduced at 2 and 5 subjects (order-dependent). Fixed by an
+import-time patch in `src/motor_plus/femr_runner.py` (union the keys before merging; values unchanged:
+the 5-subject `age` mean equals the unpatched good fit, 2,044,094,797), guarded by
+`tests/test_femr_patches.py`. At full scale every shard is non-empty, so femr_runner's runs are
+unaffected. Attempts 3–7 below (15-subject and `num_proc` variants) most likely hit this bug; it was not
+reproduced for those exact settings.
+
+#### Batch-building scaling (measured)
+
+`scripts/measure_batching.py` times `convert_dataset` per subject (num_proc 16, as femr_runner). Per
+subject, femr 0.2.4's exact windowing opens about one 256-token window per MOTOR label once the
+timeline passes 256 tokens, and `BatchCreator.add_subject` featurizes the **whole** timeline for every
+window before slicing it. Cost is therefore ≈ windows × events per subject, quadratic in history
+length.
+
+With the run's 2-subject tokenizer (which tokenizes only 17% of events):
+
+| Subject | Events | Tokens | Labels | Windows | Batches | Batch build |
+|---|---:|---:|---:|---:|---:|---:|
+| 10000032 | 2,123 | 1,068 | 274 | 218 | 4 | 1.89 s |
+| 10001217 | 3,686 | 1,108 | 259 | 204 | 4 | 1.81 s |
+| both together | | | | | 7 | 3.75 s |
+| held_out scoring (4 subjects, 6 labels, 32,955 events) | | | 6 | – | 1 | 0.32 s |
+
+Over the first 42 train subjects (15-minute cap; ID-sorted) the per-subject time fits
+`t ≈ 0.26 s + 1.66e-6 s × windows × events` (power-law exponent in windows 2.26); 10003400
+(55,567 events, 2,312 windows) alone took 217 s.
+
+With femr_runner's own fit on all 80 train subjects (12,000 vocabulary, 5,174 MOTOR tasks, 38% of
+events tokenized), `convert_dataset` measured 3.1 s (231 windows), 46.1 s (799) and 255.8 s (1,764),
+i.e. **≈ 4.3e-6 s per window × event**:
+
+| Scope | Subjects | Events | Windows | Σ windows×events | Batch build (estimate) |
+|---|---:|---:|---:|---:|---|
+| 1 subject (median demo size) | 1 | ~5,500 | ~300 | ~1.6e6 | ~7 s |
+| demo train split | 80 | 899,463 | 58,990 | 1.47e9 | ~105 CPU-min; ≥ 26 min wall on femr's 4 generator processes (`num_proc // 4`), more with imbalance (10003400 alone: 3,201 windows, ~13 min) |
+| demo tuning split | 10 | 76,169 | 4,829 | 8.2e7 | ~6 CPU-min |
+| full MIMIC-IV train (~290k subjects) | ~290,000 | – | – | – | ~6,400 CPU-hours |
+
+Consistent with femr_runner's unmodified `get_batches` on the 80 demo subjects not finishing in 45
+minutes (4 workers at ~99% CPU). Full-MIMIC assumption: per-subject windows × events distributed as in
+the demo (mean 1.84e7, i.e. ~79 CPU-s per subject), linear in subject count. Demo subjects are ICU
+patients, heavier than the MIMIC average, so this likely overestimates the mean, while the quadratic
+tail can dominate; read it as order 10^3–10^4 CPU-hours. Scoring is not affected: LabeledSubjectTask
+creates one label per index row, so held-out batching is sub-second here.
+
+#### Earlier attempts
 
 | # | Settings | Outcome |
 |---|---|---|
-| 1 | demo settings merged onto the tiny fixture | failed in 15 s: `np.percentile` on empty samples, because the merge re-imposed `vocab_size=64`, which holds no `code` entry on MIMIC (0 MOTOR tasks). Test-driver bug, fixed. |
-| 2 | femr_runner sizes, all 80 train subjects, `num_proc=16`, `eval_steps=5` | timed out at 3 h 53 min at step 75 of 918. Batch building completed; each tuning evaluation took ~410 s on CPU with the 8,192-task head. Peak RSS 21 GB. |
+| 1 | demo settings merged onto the tiny fixture | failed in 15 s: `np.percentile` on empty samples, because the merge re-imposed `vocab_size=64` (0 MOTOR tasks). Test-driver bug, fixed. |
+| 2 | femr_runner sizes, all 80 train subjects, `num_proc=16`, `eval_steps=5`, CPU | timed out at 3 h 53 min at step 75 of 918. Batch building completed; each tuning evaluation took ~410 s on CPU with the 8,192-task head. Peak RSS 21 GB. |
 | 3 | as 2, `num_proc=8`, 5% of an epoch | hung in batch building for 3 h 53 min, peak RSS 570 MB |
 | 4 | as 2, 5% of an epoch | stopped at the 45-minute timebox, still in batch building |
-| 5 | test scale, `num_proc=4` | stopped at its cap, still in batch building (one process at ~107% CPU) |
-| 6 | `demo_subset_settings` (above) | timed out at 45 minutes, in batch building |
-| 7 | as 6, on the GB10 GPU env (`docs/GPU_DGX.md`) | stopped after 15 minutes with no trainer directory, still in batch building |
+| 5 | test scale, `num_proc=4` | stopped at its cap, still in batch building |
+| 6 | 15 train / 5 tuning subjects | timed out at 45 minutes, in batch building |
+| 7 | as 6, GB10 GPU env | stopped after 15 minutes, in batch building |
+| 8 | 1 train / 1 tuning, GPU | femr tokenizer degenerate at 1 subject (above), 17 s |
+| 9 | 2 train / 1 tuning, GPU | hung 16 min: reducer bug (above) |
+| 10 | 2 train / 1 tuning, GPU, reducer patched | **passed, 40 s** |
 
-Diagnosis. femr_runner's own `scripts/train.py` batching (`get_tokenizer`, `get_motor_task`,
-`get_batches`, unmodified except for dropping `import wandb`), run as a plain process on the same
-converted demo database (80 train / 10 tuning subjects, 5,174 MOTOR tasks), also did not finish in the
-45-minute timebox (exit 124, max RSS 895 MB). Its four `datasets` workers sat at ~99% CPU each, so it is
-slow, not deadlocked. The stall is femr 0.2.4's exact-windowing batch construction on this host and
-data, not the MOTOR+ port, pytest, or the device.
-
-What the demo did validate on real data: MEDS-DEV extraction of the task, meds_reader conversion of the
-MEDS 0.4.1 demo, femr_runner's tokenizer and MOTOR prefit, and the translator. The task encodes on the
-demo's own task head, with the ledger in "Relaxation ledgers" above. Batching, training, scoring and key
-coverage on real data remain unverified on this host. femr_runner's full sizes, and a real demo pass,
-remain deferred: the GPU environment works (tiny pretrain + scoring on CUDA, `docs/GPU_DGX.md`), but
-batch building precedes the GPU and is the bottleneck.
+Deferred: femr_runner's full sizes on all 80 demo subjects (~1–2 h of batch building here), and any
+full-data run.
 
 ## Review gates
 
 | Gate | Evidence reviewed | Reviewer/approval | Date or reference |
 |---|---|---|---|
 | Before MIMIC-IV demo | Source fidelity, local/MEDS-DEV results, predicates, demo plan | Approved by the user (run on the shared demo, task `mortality/in_icu/first_24h`) | 2026-10-20 |
-| Before full target dataset | Demo result, target-dataset/task/predicate compatibility, access, full-run resources | Pending: the demo did not complete (batch-building stall on this host) | not yet requested |
+| Before full target dataset | Demo result, target-dataset/task/predicate compatibility, access, full-run resources | Pending: the demo passed as an execution check at 2 subjects; full-size batch building measured at ~1–2 h for the demo | not yet requested |
 
 ## Resource measurements
 

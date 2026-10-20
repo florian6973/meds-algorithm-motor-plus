@@ -33,6 +33,7 @@ import pickle
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ import femr.models.config
 import femr.models.processor
 import femr.models.tasks
 import femr.models.tokenizer
+import femr.models.tokenizer.hierarchical_tokenizer
 import femr.models.transformer
 import meds_reader
 import numpy as np
@@ -53,6 +55,25 @@ log = logging.getLogger("motor_plus.femr_runner")
 # SubjectDatabase.__init__ forks its worker pool, and convert_dataset evaluates needs_exact inside
 # db.map() in those children. Patch after the fork and the workers never see it.
 femr.models.tasks.MOTORTask.needs_exact = lambda self: True
+
+# femr 0.2.4's tokenizer reducer merges per-shard age statistics over the FIRST operand's keys only.
+# A meds_reader shard holding none of a filtered subset's subjects returns empty age_stats; when it is
+# reduced first, every shard's age_stats is dropped, the saved dictionary has `age_stats: {}`, and the
+# first get_time_data raises KeyError('age') in a batching worker -- which meds_reader's pool does not
+# propagate, so the parent waits forever. Seen with 2-5 demo subjects (order-dependent); harmless at
+# full scale, where every shard is non-empty. Union the keys first; values are unchanged otherwise.
+_agg_statistics = femr.models.tokenizer.hierarchical_tokenizer.agg_statistics
+
+
+def _agg_statistics_all_keys(stats1, stats2):
+    import femr.stat_utils
+
+    for key in stats2["age_stats"]:
+        stats1["age_stats"].setdefault(key, femr.stat_utils.OnlineStatistics())
+    return _agg_statistics(stats1, stats2)
+
+
+femr.models.tokenizer.hierarchical_tokenizer.agg_statistics = _agg_statistics_all_keys
 
 DATABASE_SUBDIR = "db"
 ONTOLOGY_FILE = "ontology_flat.pkl"
@@ -158,12 +179,16 @@ def load_motor_task(path: Path):
 def build_batches(processor, train_db, val_db, *, tokens_per_batch: int, min_subjects_per_batch: int, num_proc: int):
     """get_batches. femr 0.2.4's `convert_dataset` passes `num_proc // 4` on to `datasets`, so
     `num_proc < 4` reaches `multiprocess.Pool(0)` and fails; keep `num_proc >= 4`."""
+    start = time.monotonic()
     train_batches = processor.convert_dataset(
         train_db, tokens_per_batch=tokens_per_batch, min_subjects_per_batch=min_subjects_per_batch, num_proc=num_proc
     )
+    log.info("train batches: %d from %d subjects in %.1f s", len(train_batches), len(train_db), time.monotonic() - start)
+    start = time.monotonic()
     val_batches = processor.convert_dataset(
         val_db, tokens_per_batch=tokens_per_batch, min_subjects_per_batch=min_subjects_per_batch, num_proc=num_proc
     )
+    log.info("tuning batches: %d from %d subjects in %.1f s", len(val_batches), len(val_db), time.monotonic() - start)
     train_batches.set_format("pt")
     val_batches.set_format("pt")
     return train_batches, val_batches
@@ -289,9 +314,11 @@ def run_inference(db, model, processor, label_subjects, head_indices, tokens_per
     if len(in_db) < len(label_subjects):
         log.warning("%d subjects not in db; dropped", len(label_subjects) - len(in_db))
     filtered = db.filter(sorted(in_db))
+    start = time.monotonic()
     batches = processor.convert_dataset(
         filtered, tokens_per_batch=tokens_per_batch, min_subjects_per_batch=min_subjects_per_batch, num_proc=num_proc
     )
+    log.info("scoring batches: %d from %d subjects in %.1f s", len(batches), len(in_db), time.monotonic() - start)
     batches.set_format("pt")
     loader = torch.utils.data.DataLoader(batches, num_workers=num_proc, collate_fn=processor.collate)
 

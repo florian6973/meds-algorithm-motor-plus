@@ -31,6 +31,7 @@ builds the cohort in real use (SPEC section 2.2). The model never reads them; th
 from __future__ import annotations
 
 import json
+import os
 import random
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -260,23 +261,24 @@ def demo_settings() -> dict[str, object]:
 
 
 def demo_subset_settings() -> dict[str, object]:
-    """The MIMIC-IV demo gate's default: femr_runner's sizes on a small pretraining subset.
+    """The MIMIC-IV demo gate's default: femr_runner's sizes and code paths on a 2-subject pretraining set.
 
-    The demo gate validates execution on real data -- conversion; tokenizer, MOTOR prefit and exact
-    windowing on dense MIMIC; batching; training; LabeledSubjectTask scoring; the aces-to-motor round
-    trip; key coverage -- not performance. femr_runner's tokenizer (12,000), task head (8,192 tasks, 8
-    bins, final layer 512) and 256-event window are kept, with a small architecture. Pretraining uses
-    the first 15 train and 5 tuning subjects (by id) for 5 steps with one evaluation at the end;
-    `predict` scores the full held-out split. Measured on this CPU-only host: a full-epoch run spent
-    ~410 s per tuning evaluation, and batch building over all 80 train subjects did not finish within
-    35-90 min at num_proc 4 or 8 [measured]. num_proc stays at 16, the only value that completed batch
-    building. Full-size pretraining is deferred to the GPU / full-data run.
+    The demo gate checks execution on real data -- conversion; tokenizer, MOTOR prefit and exact
+    windowing on dense MIMIC; batching; training with one evaluation; LabeledSubjectTask scoring of the
+    full held-out split; the aces-to-motor round trip; key coverage -- not performance. femr_runner's
+    tokenizer (12,000), task head (8,192 tasks, 8 bins, final layer 512) and 256-event window are kept,
+    with a small architecture. Pretraining uses the first 2 train and 1 tuning subjects (by id) for 5
+    steps: 1 train subject is degenerate in femr 0.2.4 (every code is in 100% of subjects, so the
+    hierarchical tokenizer keeps 1 code and the MOTOR prefit has no samples). Batch building is
+    quadratic per subject (one window per label, each re-featurizing the whole timeline), so the 80
+    train subjects take ~1-2 h on this host [measured, IMPLEMENTATION_REPORT.md "MIMIC-IV demo"].
     """
     settings = dict(demo_settings())
     settings.update(
         {
-            "pretrain.max_train_subjects": 15,
-            "pretrain.max_tuning_subjects": 5,
+            # MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS override the caps (the 1-2 subject execution check).
+            "pretrain.max_train_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TRAIN_SUBJECTS", 2)),
+            "pretrain.max_tuning_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TUNING_SUBJECTS", 1)),
             "pretrain.max_steps": 5,
             "pretrain.eval_steps": 5,
             "pretrain.save_steps": 5,
