@@ -134,6 +134,11 @@ class PretrainConfig(_Section):
     logging_steps: int = 100
     early_stopping_patience: int = 3
     dataloader_num_workers: int = 8
+    # Not in femr_runner; defaults reproduce its behaviour (all subjects, epochs decide the step count).
+    # Smoke runs on real data (the MIMIC-IV demo gate) cap the pretraining subjects and steps here.
+    max_train_subjects: int = 0
+    max_tuning_subjects: int = 0
+    max_steps: int = -1
     # Not in femr_runner, which lets the Trainer pick the device: `auto` keeps that behaviour.
     device: str = "auto"
     adopt_motor_model_dir: str = ""

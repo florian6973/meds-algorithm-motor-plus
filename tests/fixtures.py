@@ -239,5 +239,48 @@ def demo_settings() -> dict[str, object]:
     for key in list(settings):
         if key.startswith(("pretrain.vocab_size", "pretrain.num_tasks", "pretrain.num_bins", "pretrain.final_layer_size", "pretrain.task_min_fraction", "pretrain.tokens_per_batch", "pretrain.min_subjects_per_batch", "predict.tokens_per_batch", "predict.min_subjects_per_batch")):
             del settings[key]
-    settings.update({"preprocess.convert_num_threads": 16, "pretrain.num_proc": 16, "pretrain.db_num_threads": 16, "predict.num_proc": 16})
+    # A smoke-test step budget on CPU (this host's torch is CPU-only): with femr_runner's 8,192-task head,
+    # one evaluation pass over the demo's tuning split took ~410 s [measured], so the tiny fixture's
+    # eval_steps=5 over a full epoch (918 steps) cannot finish. 5% of an epoch (~46 steps), evaluated
+    # and saved every 20 steps, exercises the same code path. Workers stay at femr_runner's 16: at 8,
+    # batch building hung in a forked `datasets` pool for 3.9 h [measured] -- femr 0.2.4 hands
+    # `num_proc // 4` to `datasets`, which forks from a multi-threaded process.
+    settings.update(
+        {
+            "preprocess.convert_num_threads": 16,
+            "pretrain.num_proc": 16,
+            "pretrain.db_num_threads": 16,
+            "pretrain.num_train_epochs": 0.05,
+            "pretrain.eval_steps": 20,
+            "pretrain.save_steps": 20,
+            "predict.num_proc": 16,
+        }
+    )
+    return settings
+
+
+def demo_subset_settings() -> dict[str, object]:
+    """The MIMIC-IV demo gate's default: femr_runner's sizes on a small pretraining subset.
+
+    The demo gate validates execution on real data -- conversion; tokenizer, MOTOR prefit and exact
+    windowing on dense MIMIC; batching; training; LabeledSubjectTask scoring; the aces-to-motor round
+    trip; key coverage -- not performance. femr_runner's tokenizer (12,000), task head (8,192 tasks, 8
+    bins, final layer 512) and 256-event window are kept, with a small architecture. Pretraining uses
+    the first 15 train and 5 tuning subjects (by id) for 5 steps with one evaluation at the end;
+    `predict` scores the full held-out split. Measured on this CPU-only host: a full-epoch run spent
+    ~410 s per tuning evaluation, and batch building over all 80 train subjects did not finish within
+    35-90 min at num_proc 4 or 8 [measured]. num_proc stays at 16, the only value that completed batch
+    building. Full-size pretraining is deferred to the GPU / full-data run.
+    """
+    settings = dict(demo_settings())
+    settings.update(
+        {
+            "pretrain.max_train_subjects": 15,
+            "pretrain.max_tuning_subjects": 5,
+            "pretrain.max_steps": 5,
+            "pretrain.eval_steps": 5,
+            "pretrain.save_steps": 5,
+            "pretrain.logging_steps": 1,
+        }
+    )
     return settings

@@ -243,6 +243,12 @@ class Pretrain(Command):
             available = set(db)
             train_ids = femr_runner.split_subject_ids(splits, "train", available)
             val_ids = femr_runner.split_subject_ids(splits, "tuning", available)
+            # Smoke-run caps (0 = femr_runner's behaviour: every subject). Sorted ids, so the subset is
+            # deterministic; the counts are recorded in pretrained.json.
+            if settings.max_train_subjects:
+                train_ids = sorted(train_ids)[: settings.max_train_subjects]
+            if settings.max_tuning_subjects:
+                val_ids = sorted(val_ids)[: settings.max_tuning_subjects]
             if not train_ids or not val_ids:
                 raise ValueError(f"pretraining needs train and tuning subjects; got {len(train_ids)} and {len(val_ids)}")
             train_db, val_db = db.filter(train_ids), db.filter(val_ids)

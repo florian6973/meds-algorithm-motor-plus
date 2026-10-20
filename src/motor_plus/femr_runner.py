@@ -205,6 +205,7 @@ def train_model(model, processor, train_batches, val_batches, *, output_dir: Pat
         learning_rate=settings.learning_rate,
         weight_decay=settings.weight_decay,
         num_train_epochs=settings.num_train_epochs,
+        max_steps=settings.max_steps,
         eval_strategy="steps",
         eval_steps=settings.eval_steps,
         save_strategy="steps",

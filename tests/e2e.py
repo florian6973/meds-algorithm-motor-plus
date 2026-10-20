@@ -40,6 +40,7 @@ def run_profile(
     overrides=None,
     pretrained_dir=None,
     data_dir=None,
+    base_settings=None,
 ):
     """Run the real `preprocess_data -> pretrain -> predict` chain.
 
@@ -54,7 +55,9 @@ def run_profile(
 
     repository = ModelRepository("zero_shot_direct", COMMANDS)
     root = Path(tmp_path)
-    settings = {**tiny_settings(), **(overrides or {})}
+    # `base_settings` replaces the tiny defaults rather than layering on them: `demo_settings` works by
+    # *removing* tiny's size overrides so femr_runner's values apply, which a merge would undo.
+    settings = {**(tiny_settings() if base_settings is None else base_settings), **(overrides or {})}
 
     def section(prefix):
         # Each command refuses another command's namespaced arguments, so the driver splits them.
@@ -108,12 +111,14 @@ def run_e2e(tmp_path, **inputs):
     Given an `external_meds_dir` -- only the MIMIC-IV demo test does that -- the settings switch to
     `demo_settings`, which the dense demo needs (see `fixtures.demo_settings`).
     """
-    from .fixtures import build_zero_shot_dataset, demo_settings
+    from .fixtures import build_zero_shot_dataset, demo_settings, demo_subset_settings
 
     root = Path(tmp_path)
     if "external_meds_dir" in inputs:
-        overrides = {**demo_settings(), **(inputs.pop("overrides", None) or {})}
-        return run_profile(root / "run", overrides=overrides, **inputs)
+        # The demo gate validates execution; femr_runner's full sizes are opt-in (see the fixtures).
+        base = demo_settings() if os.environ.get("MOTOR_PLUS_DEMO_SCALE") == "full" else demo_subset_settings()
+        overrides = inputs.pop("overrides", None)
+        return run_profile(root / "run", base_settings=base, overrides=overrides, **inputs)
 
     dataset = build_zero_shot_dataset(root / "dataset")
     return run_profile(
