@@ -1,0 +1,21 @@
+# Encode an ACES task over an index into the model's query format.
+task:
+  criteria_fp: null # Path to the ACES task criteria YAML (single-task mode).
+  predicates_fp: null # Optional path to a separate ACES predicates YAML.
+model_dir: ??? # Directory holding the trained model's artifacts.
+index_fp: null # Parquet file of (subject_id, prediction_time[, boolean_value]) rows (single-task mode).
+# Multi-task mode: a YAML mapping task name -> {criteria_fp, predicates_fp?, index_fp}. One shared
+# inference pass covers the union of every task's rows and codes.
+tasks_fp: null
+output_dir: ??? # Directory to write the encoded query into.
+
+# Encode options. The MOTOR relaxation pipeline itself is fixed (vocabulary restriction, conditional
+# independence, TTE stationarity); these tune its edges.
+options:
+  unmatched: marginal # What to do with predicates matching no vocabulary code: marginal | keep | error.
+  allow_end_rooted: true # Whether look-back label windows may stay end-rooted (the universal form).
+
+hydra:
+  run:
+    dir: ${output_dir}/.logs/encode/${now:%Y-%m-%d_%H-%M-%S}
+  output_subdir: null

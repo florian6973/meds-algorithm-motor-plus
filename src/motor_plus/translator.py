@@ -9,9 +9,11 @@ exchange only files with the model: `index.parquet` and `query.json` out of enco
 into decode.
 
 The environment is built from `translator_env/requirements.lock` (complete, so it installs with
-`--no-deps`) plus the aces-to-motor and aces-relaxations wheels vendored next to it (both repositories are private; PROVENANCE.md), into a directory keyed by the
-digest of those inputs. It is created once, under a file lock, and reused; `MOTOR_PLUS_TRANSLATOR_ENV`
-overrides the location.
+`--no-deps`), the aces-relaxations wheel vendored next to it (private repository; PROVENANCE.md), and
+the in-repo aces-to-motor fork (`motor_plus/aces_to_motor`, copied into the environment's
+site-packages as the top-level package `aces_to_motor`). It lives in a directory keyed by the digest of
+all of those, so editing the fork rebuilds it. It is created once, under a file lock, and reused;
+`MOTOR_PLUS_TRANSLATOR_ENV` overrides the location.
 """
 
 from __future__ import annotations
@@ -28,13 +30,14 @@ from pathlib import Path
 from typing import Any
 
 ENV_DIR = Path(__file__).parent / "translator_env"
+PACKAGE_DIR = Path(__file__).parent / "aces_to_motor"
 LOCK_FILE = ENV_DIR / "requirements.lock"
 DRIVER = ENV_DIR / "driver.py"
 PYTHON_VERSION = "3.12"
 ENV_VARIABLE = "MOTOR_PLUS_TRANSLATOR_ENV"
 READY_MARKER = ".motor_plus_translator_ready"
 
-ACES_TO_MOTOR_REVISION = "1068ddaa66f829b872710f1b44a04ef963af3899"  # port branch on 0df3ccb; patches/aces-to-motor/
+ACES_TO_MOTOR_BASE = "0df3ccbd353a8e9e87b7a138fa066510a9c0b794"  # in-repo fork; aces_to_motor/PROVENANCE.md
 ACES_RELAXATIONS_REVISION = "adf435787169047c6e0de662461b4c0d9932608e"
 
 
@@ -46,11 +49,15 @@ def _wheels() -> list[Path]:
     return sorted(ENV_DIR.glob("*.whl"))
 
 
+def _package_files() -> list[Path]:
+    return sorted(p for p in PACKAGE_DIR.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+
+
 def digest() -> str:
-    """Identity of the translator environment: the lock, the vendored wheels, and the driver."""
+    """Identity of the translator environment: the lock, the vendored wheels, the driver, and the fork."""
     h = hashlib.sha256()
-    for path in [LOCK_FILE, DRIVER, *_wheels()]:
-        h.update(path.name.encode())
+    for path in [LOCK_FILE, DRIVER, *_wheels(), *_package_files()]:
+        h.update(str(path.relative_to(Path(__file__).parent)).encode())
         h.update(hashlib.sha256(path.read_bytes()).digest())
     h.update(PYTHON_VERSION.encode())
     return f"sha256:{h.hexdigest()}"
@@ -60,7 +67,11 @@ def identity() -> dict[str, Any]:
     """What a manifest records about the translator that produced or read an artifact."""
     return {
         "environment_digest": digest(),
-        "aces_to_motor": {"repository": "https://github.com/McDermottHealthAI/aces-to-motor", "revision": ACES_TO_MOTOR_REVISION},
+        "aces_to_motor": {
+            "source": "in-repo fork, motor_plus/aces_to_motor (does not track upstream)",
+            "upstream": "https://github.com/McDermottHealthAI/aces-to-motor",
+            "base_revision": ACES_TO_MOTOR_BASE,
+        },
         "aces_relaxations": {
             "repository": "https://github.com/McDermottHealthAI/aces-relaxations",
             "revision": ACES_RELAXATIONS_REVISION,
@@ -118,6 +129,12 @@ def ensure_environment() -> Path:
                 ],
                 what="install the translator lock",
             )
+            # The in-repo aces-to-motor fork, installed as the top-level package `aces_to_motor`.
+            purelib = _run(
+                [str(_python(staging)), "-I", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                what="locate the translator site-packages",
+            ).stdout.strip()
+            shutil.copytree(PACKAGE_DIR, Path(purelib) / "aces_to_motor", ignore=shutil.ignore_patterns("__pycache__"))
             (staging / READY_MARKER).write_text(expected)
             if env.exists():
                 shutil.rmtree(env)

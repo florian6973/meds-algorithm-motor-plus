@@ -12,10 +12,15 @@ training.
 
 Profile: **`zero_shot_direct`**. MOTOR answers the query directly (hazards); it generates no futures.
 
-**Two environments.** aces-to-motor needs `meds 0.4`, while femr 0.2.4 and `meds_reader` pin `meds 0.3.3`. So
-`motor_plus.translator` provisions aces-to-motor in its own pinned environment
-(`src/motor_plus/translator_env/requirements.lock`, built with `uv` on first use, cached under
-`~/.cache/motor_plus/`), and the two exchange only files. See `IMPLEMENTATION_REPORT.md`.
+**aces-to-motor is an in-repo fork** (`src/motor_plus/aces_to_motor/`, base McDermottHealthAI/aces-to-motor
+@ `0df3ccb`, MIT; `PROVENANCE.md` there lists the local changes). It is maintained here and does not
+track upstream.
+
+**Two environments.** aces-to-motor needs ACES 0.7 and so `meds 0.4`, while femr 0.2.4 and `meds_reader`
+pin `meds 0.3.3`. `motor_plus.translator` provisions a separate pinned environment
+(`src/motor_plus/translator_env/requirements.lock`, plus the vendored aces-relaxations wheel and the
+in-repo fork, built with `uv` on first use and cached under `~/.cache/motor_plus/`), and the two exchange
+only files. The fork's own tests run in that environment (`tests/test_aces_to_motor_suite.py`).
 
 ```bash
 # aarch64 hosts: point UV_FIND_LINKS / MOTOR_WHEELHOUSE at locally built meds_reader/torch_hawk/xformers wheels

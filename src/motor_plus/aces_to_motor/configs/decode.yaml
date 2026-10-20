@@ -1,0 +1,17 @@
+# Decode model inference outputs into MEDS-style predictions over the index.
+inference_output_fp: ??? # The model's raw inference output.
+index_fp: null # The index parquet the inference was run over (single-task mode).
+task: null # Multi-task mode: the task name (a subdirectory of the bundle's tasks/) to decode.
+output_fp: ??? # Parquet file to write predictions into.
+threshold: 0.5 # Scores at or above this value are predicted true.
+
+# Numerical options for the event-bound integration.
+options:
+  n_quantiles: 128 # Deterministic quantile-averaging nodes for single-set bounds.
+  n_mc_samples: 512 # Monte Carlo samples for structurally mixed bounds.
+  seed: 0
+
+hydra:
+  run:
+    dir: ${hydra:runtime.cwd}/.logs/decode/${now:%Y-%m-%d_%H-%M-%S}
+  output_subdir: null

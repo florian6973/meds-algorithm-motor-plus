@@ -1,7 +1,17 @@
 # The ACES-side translator environment (see motor_plus.translator). Compile with:
 #   uv pip compile requirements.in --find-links . --python-version 3.12 \
 #     --python-platform x86_64-unknown-linux-gnu --no-header --no-annotate -o requirements.lock
-# Both McDermottHealthAI packages are private repositories, so they come from the wheels vendored
-# next to this file (PROVENANCE.md); everything else is public PyPI.
-aces-to-motor==0.1.dev7+g1068dda
+# aces-to-motor itself is the in-repo fork (motor_plus/aces_to_motor), copied into the environment;
+# these are its dependencies (its pyproject's, less the now-unused direct meds pin), plus what its
+# tests need. aces-relaxations comes from the vendored wheel next to this file (private repository).
 aces-relaxations==0.1.dev46+gadf435787
+es-aces>=0.7.3
+hydra-core~=1.3.2
+omegaconf
+polars
+numpy
+pyyaml
+# tests/aces_to_motor (run in this environment by tests/test_aces_to_motor_suite.py)
+pytest
+pretty-print-directory
+yaml_to_disk
