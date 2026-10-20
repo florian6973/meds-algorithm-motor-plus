@@ -287,8 +287,11 @@ once each, which is why PSS is the comparison value.
 - Dependency/platform/hardware summary:
   - Model environment: Python 3.12.13, femr 0.2.4, meds 0.3.3, meds_reader 0.1.16, torch 2.10.0+cpu,
     transformers 4.50.3, datasets 5.0.0, numpy 1.26.4, pyarrow 24.0.0.
-  - aarch64 wheels for meds_reader, torch_hawk and xformers come from a locally built wheelhouse. The
-    xformers wheel is a CPU build, so CUDA was not exercised.
+  - aarch64 wheels for meds_reader, torch_hawk and xformers come from a locally built wheelhouse.
+  - GPU environment on this DGX (`.venv-gpu`, host-local; `docs/GPU_DGX.md`): `torch 2.10.0+cu130`,
+    xformers `0.0.35+sm121` (one-line patch raising its CUTLASS capability cap so fp32 attention runs on
+    sm_121 via PyTorch's kernel), torch_hawk and meds_reader reused. Verified on the GB10: torch_hawk and
+    xformers kernels on GPU, and a tiny MOTOR+ pretrain + predict on CUDA.
   - Translator environment: meds 0.4.1, es-aces 0.7.3, numpy 2.5.4, aces-relaxations `adf4357` (vendored
     wheel), and the in-repo aces-to-motor fork (base `0df3ccb`).
 
@@ -305,4 +308,4 @@ once each, which is why PSS is the comparison value.
 - **femr 0.2.4 needs `num_proc >= 4`** in `convert_dataset` (`num_proc // 4`).
 - **aces-to-motor is an in-repo fork that does not track upstream**; upstream changes must be merged by
   hand. aces-relaxations is a vendored wheel (`translator_env/PROVENANCE.md`).
-- **GPU path not exercised** on this host.
+- **GPU path exercised at test scale only** (`docs/GPU_DGX.md`); the patched xformers capability cap is local to this host.

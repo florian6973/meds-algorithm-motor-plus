@@ -1,0 +1,11 @@
+--- a/xformers/ops/fmha/cutlass.py	2026-02-20 15:30:18.000000000 -0500
++++ b/xformers/ops/fmha/cutlass.py	2026-10-20 13:36:36.144485874 -0400
+@@ -167,7 +167,7 @@
+         if is_pt_cutlass_compatible()
+         else None
+     )
+-    CUDA_MAXIMUM_COMPUTE_CAPABILITY = (9, 0)
++    CUDA_MAXIMUM_COMPUTE_CAPABILITY = (12, 1)  # GB10 (sm_121): PyTorch cu130 mem-efficient attention runs fp32 here
+     SUPPORTED_DEVICES: Set[str] = {"cuda"}
+     SUPPORTED_DTYPES: Set[torch.dtype] = {torch.float, torch.half, torch.bfloat16}
+     SUPPORTED_MAX_K = 65536

@@ -33,6 +33,9 @@ meds-model predict input_data_dir=run/data input_pretrained_model_dir=run/pretra
   output_predictions_dir=run/predictions/<task>
 ```
 
+**GPU (DGX, NVIDIA GB10 / aarch64):** a host-local `.venv-gpu` with `torch 2.10.0+cu130` and a patched
+xformers 0.0.35 build; exact recipe and verification in [`docs/GPU_DGX.md`](docs/GPU_DGX.md).
+
 The rest of this README is the template's.
 
 This repository implements the **`zero_shot_direct`** model profile under version 2 of the minimal MEDS model
