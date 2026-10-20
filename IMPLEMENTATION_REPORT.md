@@ -4,8 +4,9 @@ MOTOR+ is MOTOR used **zero-shot**: one pre-trained MOTOR backbone answers an ar
 ACES task from its *pre-training* time-to-event head, through aces-to-motor's reduction, with no
 task-specific training. The backbone is gkondas/femr_runner's MOTOR: same scripts, same configuration.
 
-Status: **pre-demo**. The local and MEDS-DEV gates pass. The MIMIC-IV demo and the full-data run need
-human approval and have not been run.
+Status: the local, CI and MEDS-DEV gates pass. The MIMIC-IV demo gate was approved and run, and did
+**not complete**: it stalls in femr's batch building on this CPU-only host (see "MIMIC-IV demo"). The
+full-data run has not been started.
 
 ## Source
 
@@ -14,9 +15,11 @@ human approval and have not been run.
   - gkondas/femr_runner @ `0890ff2`: `scripts/meds_reader_convert.sh`, `scripts/flat_ont.py`,
     `scripts/train.py`, `scripts/eval.py`, `conf/eval.yaml`, and `uv.lock` (the model environment's pins).
   - femr 0.2.4 (PyPI), as in femr_runner's `uv.lock`.
-  - McDermottHealthAI/aces-to-motor @ `0df3ccbd353a8e9e87b7a138fa066510a9c0b794` (encode/decode).
-  - McDermottHealthAI/aces-relaxations @ `8639dddfc1982465d70106e4daf6a65efa687cd0` (aces-to-motor's
-    tested revision; vendored wheel, see "Two environments").
+  - aces-to-motor: **an in-repo, maintained fork** in `src/motor_plus/aces_to_motor/` (MIT), based on
+    McDermottHealthAI/aces-to-motor @ `0df3ccbd353a8e9e87b7a138fa066510a9c0b794`. It does not track
+    upstream; `src/motor_plus/aces_to_motor/PROVENANCE.md` lists the local changes.
+  - McDermottHealthAI/aces-relaxations @ `adf435787169047c6e0de662461b4c0d9932608e` (main; vendored
+    wheel, byte-identical to meds-model-everyquery's, so both translators share one normal form).
   - Template: florian6973/MEDS_model_template branch `zero-shot-task-interface` (PR #29). Rendered at
     an earlier commit; profile-dependent template files were re-synced from `a9b58dd`.
 
@@ -61,14 +64,24 @@ only systematic change is that femr_runner's hardcoded cluster paths (`/users/gb
 | `uv.lock` versions (femr 0.2.4, meds 0.3.3, meds_reader 0.1.16, torch 2.10.0, torch-hawk 0.0.8, transformers 4.50.3, xformers 0.0.35, datasets 5.0.0, accelerate 1.14.0, numpy 1.26.4, pyarrow 24.0.0, polars 1.42.0, ...) | ported (pinned) | `pyproject.toml` | Omitted: wandb, hydra-core (femr_runner's CLI layer), ruff. Added: `uv` (provisions the translator). |
 | Adoption of a femr_runner-trained checkpoint (`motor_model/` + `tmp_trainer/<run>[/checkpoint-*]`) | implemented | `pretrain.adopt_motor_model_dir`, `pretrain.adopt_checkpoint_dir`; `tests/test_adopt_femr_runner.py` | Checks that the tokenizer and task load, the checkpoint's vocab size matches the tokenizer, and the weights load with the task config. femr_runner's split fit is recorded as unverifiable (SPEC 2.1). |
 
+aces-to-motor is a maintained in-repo fork (`src/motor_plus/aces_to_motor/`), not a dependency: the
+upstream repository is private, forking it is disabled, and the user has pull access only. Its local
+changes since `0df3ccb`: (1) it runs on aces-relaxations main @ `adf4357`, with `vocabulary.py`
+(`restrict_to_vocabulary`, `vocabulary_matches`, `matching_codes`, `quantized_value_codes`,
+`MARGINAL_CODE`) and `label_only` moved in unchanged from `8639ddd`, which main dropped; (2) a
+prediction-time rebase pre-pass (`rebase.py`, ported from EveryQuery's translator); (3) no direct `meds`
+import. Its upstream tests and doctests (plus the new rebase/vocabulary tests) are in
+`tests/aces_to_motor/` and run in the translator environment: **50 passed**.
+
 | aces-to-motor element | Status | Evidence | Note |
 |---|---|---|---|
+| prediction-time rebase (`rebase.load_task_config`) | added | `tests/aces_to_motor/test_rebase.py` (ACES gives the rebased task the same rows and labels on a synthetic ICU cohort) | Label-preserving; recorded first in the ledger. Makes `mortality/in_icu/first_24h` posable. Should move to aces-relaxations (shared with EveryQuery). |
 | encode (vocabulary restriction, normalize, label_only, last_link_target) | ported (called) | `translator_env/driver.py::encode` | Runs in the translator environment. |
 | hazards contract (`hazards.npz`) and marginal CDF | implemented (new) | `hazards.compute`, `write_bundle`, `mean_cdf`; `tests/test_hazards.py` | aces-to-motor leaves inference to the model's environment. |
 | decode | ported (called) | `translator_env/driver.py::decode` | Unchanged `DecodeOptions`. |
 | `relaxation_report.md` | kept and mapped | `bundle/relaxation_report.md` plus `relaxations.yaml` (`ledger.build`) | |
 | multi-task bundles | omitted | n/a | One task per `predict`. |
-| aces-relaxations `degeneracies` | omitted | n/a | Not present at the pinned `8639ddd`. |
+| aces-relaxations `degeneracies` | omitted | n/a | Available on main @ `adf4357` but not yet called by encode. |
 
 ## Zero-shot task translation
 
@@ -82,9 +95,11 @@ only systematic change is that femr_runner's hardcoded cluster paths (`/users/gb
   predicates such as the trigger are not counted as relaxations.
 - **Scoring and decode:** femr_runner `eval.py` scoring produces `hazards.npz` (`rates = 2**logit`
   per second); aces-to-motor decode produces the probabilities, and `check_decoded` checks coverage.
-- **Tasks rejected as not posable:** MEDS-DEV `mortality/in_icu/first_24h` fails `validate_future_only`
-  at `8639ddd`, and equally on aces-relaxations `main` (measured). Its `gap` window is rooted at the
-  trigger, not at the prediction time. All 7 MEDS-DEV `abnormal_lab/*/first_24h` tasks are posable.
+- **Posability:** MEDS-DEV `mortality/in_icu/first_24h` roots its `gap` window at the trigger rather
+  than at the prediction time, so aces-relaxations rejects it as written (`validate_future_only`, at
+  `8639ddd` and on main). The rebase pre-pass re-anchors that window on the prediction time without
+  changing any label, after which it is posable. All 7 MEDS-DEV `abnormal_lab/*/first_24h` tasks are
+  posable as written.
 
 ### Relaxation ledgers
 
@@ -92,6 +107,7 @@ only systematic change is that femr_runner's hardcoded cluster paths (`/users/gb
 |---|---|---|
 | fixture `signal` | `P(leaf(SIGNAL//POS) within 30.0 days of the prediction time)` | true |
 | fixture `noise` | `P(leaf(NOISE//EVENT) within 30.0 days of the prediction time)` | true |
+| MEDS-DEV `mortality/in_icu/first_24h` (MIMIC-IV predicates; encoded against the task head prefitted on the demo: 2,238 codes, 8 bins) | `P(leaf(MEDS_DEATH) before the first leaf(ICU_DISCHARGE//<6 care units>, MEDS_DEATH) after the prediction time)` | false: **rebase_on_prediction_time (exact)**, normalize (exact), restrict_to_vocabulary (unknown: regex predicates resolved), label_only x2 (unknown: the gap's no-discharge/no-death criterion and the bound's realizability dropped), tte_stationarity (unknown), unbounded_when_bound_never_occurs (unknown), shared_occurrence_draws (unknown) |
 | MEDS-DEV `abnormal_lab/blood_chemistry/hyponatremia/first_24h` (MIMIC-IV predicates; encode-only, against an assumed head with 2 of the 3 sodium codes) | `P(or(leaf(LAB//220645//mEq/L, LAB//RESULT//50983//mEq/L), marginal) within 1.0 days ...)` | false: normalize (exact), restrict_to_vocabulary (unknown), **drop_value_constraints_label (weakening: "< 135" becomes "any sodium")**, out_of_vocabulary_predicate x2, label_only, independent_label_leaves |
 
 aces-relaxations' `restrict_to_vocabulary` drops value bounds by default (it documents this as a
@@ -106,14 +122,12 @@ unsatisfiable (measured).
 - **Model environment:** femr_runner's `uv.lock` pins, locked in this repository's `uv.lock` for Linux
   (x86_64 and aarch64) and Python 3.12.
 - **Translator environment:** `src/motor_plus/translator_env/requirements.lock` (complete, installed
-  `--no-deps`) plus the aces-to-motor (`0df3ccb`) and aces-relaxations (`8639ddd`) wheels vendored next
-  to it. Both McDermottHealthAI repositories are private, so nothing is fetched from them at install
-  time; `PROVENANCE.md` records the commits, build commands and MIT licenses. `motor_plus.translator` provisions it with uv
-  into `~/.cache/motor_plus/translator-<digest>` (or `$MOTOR_PLUS_TRANSLATOR_ENV`), once, under a file
-  lock. The two environments exchange only files.
-- **aces-relaxations pin:** aces-relaxations `main` was rewritten (PR #18) and no longer exports
-  `restrict_to_vocabulary`, `label_only` or `vocabulary_matches`, which aces-to-motor imports. `8639ddd`
-  is reachable only via `refs/pull/10/head`, which uv cannot fetch, hence the vendored wheel.
+  `--no-deps`; aces-to-motor's own dependencies plus pytest), the vendored aces-relaxations wheel
+  (private repository), and the in-repo aces-to-motor fork, which `motor_plus.translator` copies into the
+  environment's site-packages as `aces_to_motor`. Nothing is fetched from a private repository.
+  `motor_plus.translator` provisions it with uv into `~/.cache/motor_plus/translator-<digest>` (or
+  `$MOTOR_PLUS_TRANSLATOR_ENV`), once, under a file lock; the digest covers the lock, the wheel, the
+  driver and every file of the fork. The two environments exchange only files.
 
 ## Inputs and predicates
 
@@ -171,18 +185,75 @@ and would count it twice.
 
 | Suite/run | Exact command | Pass/skip counts | Coverage/result |
 |---|---|---|---|
-| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **17 passed, 2 skipped**, 353 s. Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within` |
-| CI (GitHub `ubuntu-latest`, x86_64, CPU, no secrets) | `uv sync --locked --extra test && uv run pytest -rs` | **17 passed, 2 skipped** (the opt-in tiers), 250 s; https://github.com/florian6973/meds-model-motor-plus/actions/runs/39303670644 on `d400dce` | Same suite as Local, including the CPU e2e chain and primary behavior; translator built from the vendored wheels plus PyPI |
-| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 18 deselected**, 54 s | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
-| MIMIC-IV demo | `uv run pytest -m real_data -rs` | not run: needs human approval, and is **blocked**: `mortality/in_icu/first_24h` is not future-only | n/a |
+| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **19 passed, 2 skipped**, 444 s. Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within`; the aces-to-motor fork's suite (50 passed) in the translator environment |
+| CI (GitHub `ubuntu-latest`, x86_64, CPU, no secrets) | `uv sync --locked --extra test && uv run pytest -rs` | **19 passed, 2 skipped**, 173 s; https://github.com/florian6973/meds-model-motor-plus/actions/runs/39450109698 on `bf0bc33` | Same suite as Local; translator built from the vendored aces-relaxations wheel, the in-repo fork and PyPI |
+| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 20 deselected**, 82 s (on `bf0bc33`) | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
+| MIMIC-IV demo | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **0 passed, 1 timed out** (45-min timebox, exit 124) | Stalls in batch building; see "MIMIC-IV demo" |
 | Full target dataset (name/revision: not selected) | not run | n/a | n/a |
+
+### MIMIC-IV demo
+
+Approved by the user. **It validates execution only, and it did not complete.**
+
+- **Data:** the shared MEDS-DEV MIMIC-IV demo built for this round
+  (`/home/fpollet/.claude/jobs/9ec8b24e/tmp/shared/mimic-iv-demo`; MIMIC-IV 3.1:0.1.0, MEDS_transforms
+  ETL 0.6.2, MEDS 0.4.1).
+- **Task:** MEDS-DEV `mortality/in_icu/first_24h` with MEDS-DEV's MIMIC-IV predicates, from MEDS-DEV
+  PR #330 head `19a8aa3`.
+- **Cohort** (MEDS-DEV's extraction):
+
+  | Split | Rows | Subjects | Positives |
+  |---|---:|---:|---:|
+  | train | 60 | 47 | 8 |
+  | tuning | 8 | 5 | 1 |
+  | held_out | 6 | 4 | 0 |
+
+  The held-out split has no positives, so AUROC is undefined on this demo regardless.
+- **Settings** (`tests/fixtures.demo_subset_settings`): femr_runner's tokenizer (12,000), task head
+  (8,192 tasks requested, 8 bins, final layer 512) and 256-event window; a small architecture (2 layers,
+  hidden 32); pretraining on the first **15 train and 5 tuning subjects** (by id) for 5 steps with one
+  evaluation; `num_proc=16`; `predict` on the full held-out split. CPU: this host's torch is
+  `2.10.0+cpu`, and its xformers wheel is a CPU build.
+
+Measured timeline of the final attempt (start 11:37:27, timeout 12:22:27):
+
+| Stage | Duration |
+|---|---|
+| MEDS-DEV label extraction | 7 s |
+| `preprocess_data` (meds_reader conversion, flat ontology) | 4.5 s (manifest) |
+| tokenizer on 15 train subjects | < 1 s |
+| MOTOR prefit (2,238 tasks found) | 0.2 s |
+| batch building (`convert_dataset`) | did not finish in 44 min 47 s; no training step reached |
+
+**Bottleneck:** femr 0.2.4's `convert_dataset` (batch building), not training or scoring. On 15
+subjects it wrote no `datasets` cache in 45 minutes, while an earlier attempt with all 80 train subjects
+at the same `num_proc=16` did build its batches. That rules out data volume and points at a fork/thread
+interaction (pytest warned "This process is multi-threaded, use of fork() may lead to deadlocks"; femr
+hands `num_proc // 4` to `datasets`, which forks).
+
+Earlier attempts:
+
+| # | Settings | Outcome |
+|---|---|---|
+| 1 | demo settings merged onto the tiny fixture | failed in 15 s: `np.percentile` on empty samples, because the merge re-imposed `vocab_size=64`, which holds no `code` entry on MIMIC (0 MOTOR tasks). Test-driver bug, fixed. |
+| 2 | femr_runner sizes, all 80 train subjects, `num_proc=16`, `eval_steps=5` | timed out at 3 h 53 min at step 75 of 918. Batch building completed; each tuning evaluation took ~410 s on CPU with the 8,192-task head. Peak RSS 21 GB. |
+| 3 | as 2, `num_proc=8`, 5% of an epoch | hung in batch building for 3 h 53 min, peak RSS 570 MB |
+| 4 | as 2, 5% of an epoch | stopped at the 45-minute timebox, still in batch building |
+| 5 | test scale, `num_proc=4` | stopped at its cap, still in batch building (one process at ~107% CPU) |
+| 6 | `demo_subset_settings` (above) | timed out at 45 minutes, in batch building |
+
+What the demo did validate on real data: MEDS-DEV extraction of the task, meds_reader conversion of the
+MEDS 0.4.1 demo, femr_runner's tokenizer and MOTOR prefit, and the translator. The task encodes on the
+demo's own task head, with the ledger in "Relaxation ledgers" above. Batching, training, scoring and key
+coverage on real data remain unverified on this host. femr_runner's full sizes, and a real demo pass,
+are deferred to the GPU / x86_64 run (published CUDA wheels).
 
 ## Review gates
 
 | Gate | Evidence reviewed | Reviewer/approval | Date or reference |
 |---|---|---|---|
-| Before MIMIC-IV demo | Source fidelity, local/MEDS-DEV results, predicates, demo plan | Pending: needs a decision on the demo task (mortality is not posable zero-shot; proposed: `abnormal_lab/blood_chemistry/hyponatremia/first_24h`, with its recorded weakening) | not yet requested |
-| Before full target dataset | Demo result, target-dataset/task/predicate compatibility, access, full-run resources | Pending (after demo) | not yet requested |
+| Before MIMIC-IV demo | Source fidelity, local/MEDS-DEV results, predicates, demo plan | Approved by the user (run on the shared demo, task `mortality/in_icu/first_24h`) | 2026-10-20 |
+| Before full target dataset | Demo result, target-dataset/task/predicate compatibility, access, full-run resources | Pending: the demo did not complete (batch-building stall on this host) | not yet requested |
 
 ## Resource measurements
 
@@ -203,9 +274,11 @@ once each, which is why PSS is the comparison value.
 
 - Model commit and dirty state: recorded per artifact (`code.git_commit`, `code.dirty`). This report is
   committed on `main` of florian6973/meds-model-motor-plus.
-- Dataset/task identifiers: the synthetic fixture only (`motor_plus_signal`; tasks `signal`, `noise`).
-- Dataset, task, and predicate revisions: MEDS-DEV PR #330 head `19a8aa3` for the gate; MIMIC-IV
-  predicates read for the encode-only hyponatremia ledger.
+- Dataset/task identifiers: the synthetic fixture (`motor_plus_signal`; tasks `signal`, `noise`); the
+  MEDS-DEV MIMIC-IV demo with `mortality/in_icu/first_24h` (demo gate, not completed).
+- Dataset, task, and predicate revisions: MEDS-DEV PR #330 head `19a8aa3` for the MEDS-DEV and demo
+  gates, including its MIMIC-IV predicates; demo built as MIMIC-IV 3.1:0.1.0, MEDS_transforms 0.6.2,
+  MEDS 0.4.1.
 - Full-data task-selection repository commit: not applicable yet.
 - Shared task-bundle identifier/path: not applicable yet.
 - Task-bundle `tasks.yaml` SHA-256: not applicable yet.
@@ -216,19 +289,20 @@ once each, which is why PSS is the comparison value.
     transformers 4.50.3, datasets 5.0.0, numpy 1.26.4, pyarrow 24.0.0.
   - aarch64 wheels for meds_reader, torch_hawk and xformers come from a locally built wheelhouse. The
     xformers wheel is a CPU build, so CUDA was not exercised.
-  - Translator environment: meds 0.4.1, es-aces 0.7.3, numpy 2.5.4, aces-to-motor `0df3ccb`,
-    aces-relaxations `8639ddd`.
+  - Translator environment: meds 0.4.1, es-aces 0.7.3, numpy 2.5.4, aces-relaxations `adf4357` (vendored
+    wheel), and the in-repo aces-to-motor fork (base `0df3ccb`).
 
 ## Known limitations
 
-- **No zero-shot answer to MEDS-DEV tasks shaped like `mortality/in_icu/first_24h`** (gap rooted at
-  the trigger) until the task is re-rooted or aces-relaxations accepts it.
+- **The MIMIC-IV demo gate does not complete on this host:** femr 0.2.4's batch building stalls
+  (above). Real-data batching, training, scoring and key coverage are unverified until a GPU / x86_64 run.
+- **Trigger-rooted MEDS-DEV tasks rely on the in-repo rebase pre-pass**, which should move to
+  aces-relaxations so MOTOR+ and EveryQuery share it.
 - **Value-thresholded labels decode as "any measurement"**, a recorded weakening inherent to a
   code-only task head.
 - **`label_only` drops every criterion branch.** A criterion sharing codes with the label makes the
   decode wrong for every data distribution.
 - **femr 0.2.4 needs `num_proc >= 4`** in `convert_dataset` (`num_proc // 4`).
-- **The two McDermottHealthAI packages exist here only as vendored wheels** (private repositories;
-  aces-relaxations `8639ddd` is no longer on any branch). Updating either means rebuilding its wheel
-  (`translator_env/PROVENANCE.md`).
+- **aces-to-motor is an in-repo fork that does not track upstream**; upstream changes must be merged by
+  hand. aces-relaxations is a vendored wheel (`translator_env/PROVENANCE.md`).
 - **GPU path not exercised** on this host.
