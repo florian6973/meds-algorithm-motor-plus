@@ -1,5 +1,0 @@
-# aces-to-motor @ 0df3ccb was built and tested against aces-relaxations @ 8639ddd (its uv.lock), whose
-# API (restrict_to_vocabulary, label_only, vocabulary_matches) is gone from aces-relaxations main after
-# its PR #18 history rewrite. 8639ddd is now reachable only via refs/pull/10/head, which uv cannot
-# fetch, so a wheel built from it is vendored next to this file.
-aces-relaxations==0.1.dev18+g8639dddfc

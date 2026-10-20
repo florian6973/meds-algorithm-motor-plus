@@ -1,0 +1,1201 @@
+From 1068ddaa66f829b872710f1b44a04ef963af3899 Mon Sep 17 00:00:00 2001
+From: Florent Pollet <ffp2106@cumc.columbia.edu>
+Date: Mon, 19 Oct 2026 23:39:10 -0400
+Subject: [PATCH] Run on aces-relaxations main; add prediction-time rebase
+
+aces-relaxations main was rewritten (PR #18) and no longer exports restrict_to_vocabulary,
+vocabulary_matches, label_only, MARGINAL_CODE or relax, which aces-to-motor imported; its tested
+revision 8639ddd is reachable only via refs/pull/10/head.
+
+- Move the vocabulary module (restrict_to_vocabulary, vocabulary_matches, matching_codes,
+  quantized_value_codes, MARGINAL_CODE) and label_only into aces-to-motor, unchanged from 8639ddd,
+  with their doctests; drop the unused relax import from conftest.
+- Pin aces-relaxations to main @ adf4357 (uv.lock updated). Every existing test passes unchanged.
+- Add rebase.rebase_on_prediction_time / load_task_config (ported from the EveryQuery translator):
+  trigger-rooted criteria windows are re-anchored on the prediction time before normalization, so
+  MEDS-DEV mortality/in_icu/first_24h becomes posable. Label-preserving, recorded first in the
+  relaxation report; ACES-equivalence tests on a synthetic ICU cohort. Should move to
+  aces-relaxations (shared by EQ).
+- Tests: 50 passed (36 original + moved doctests + rebase/vocabulary tests).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01HgbfgeafYdnNWmEH4s8U3T
+---
+ README.md                                   |   8 +-
+ conftest.py                                 |   2 -
+ pyproject.toml                              |   3 +-
+ src/aces_to_motor/cli.py                    |  16 +-
+ src/aces_to_motor/encode.py                 |  40 ++-
+ src/aces_to_motor/multi.py                  |  10 +-
+ src/aces_to_motor/query.py                  |   4 +-
+ src/aces_to_motor/rebase.py                 | 158 +++++++++++
+ src/aces_to_motor/vocabulary.py             | 281 ++++++++++++++++++++
+ tests/synthetic_icu.py                      | 116 ++++++++
+ tests/tasks/hyponatremia_first_24h.yaml     |  70 +++++
+ tests/tasks/mortality_in_icu_first_24h.yaml |  49 ++++
+ tests/tasks/predicates.yaml                 |  31 +++
+ tests/test_rebase.py                        | 114 ++++++++
+ uv.lock                                     |   6 +-
+ 15 files changed, 881 insertions(+), 27 deletions(-)
+ create mode 100644 src/aces_to_motor/rebase.py
+ create mode 100644 src/aces_to_motor/vocabulary.py
+ create mode 100644 tests/synthetic_icu.py
+ create mode 100644 tests/tasks/hyponatremia_first_24h.yaml
+ create mode 100644 tests/tasks/mortality_in_icu_first_24h.yaml
+ create mode 100644 tests/tasks/predicates.yaml
+ create mode 100644 tests/test_rebase.py
+
+diff --git a/README.md b/README.md
+index 58c02fa..77a315c 100644
+--- a/README.md
++++ b/README.md
+@@ -120,7 +120,13 @@ until that code next occurs, conditioned on history up to the prediction time 
+ query language is compositions of those per-code marginals. The encode step therefore applies a
+ **fixed** sequence of reductions (they are the assumptions MOTOR forces, not options):
+ 
+-1. **Vocabulary restriction** (`restrict_to_vocabulary`): every plain predicate is rewritten into the
++0. **Prediction-time rebase** (`rebase.load_task_config`, label-preserving): MEDS-DEV tasks often
++   root criteria windows at the trigger (`gap: start: trigger, end: start + 48h`) while predicting at
++   `trigger + 24h`, which aces-relaxations rejects as not guaranteeably future-only. Each such window
++   is re-anchored on the prediction time with the same end, keeping only its *never* constraints;
++   on every row the original task extracts, ACES gives the same label (`tests/test_rebase.py`). Ported
++   from the EveryQuery translator; it is model-independent and should move to aces-relaxations.
++1. **Vocabulary restriction** (`aces_to_motor.vocabulary.restrict_to_vocabulary`, moved here from aces-relaxations): every plain predicate is rewritten into the
+    task-vocabulary codes it matches. A predicate matching none becomes the *marginal* sentinel,
+    decoded as "behaves like a uniformly drawn in-vocabulary code" (its CDF is the vocabulary-mean
+    CDF).
+diff --git a/conftest.py b/conftest.py
+index fa3840c..e29369a 100644
+--- a/conftest.py
++++ b/conftest.py
+@@ -10,7 +10,6 @@ from unittest.mock import patch
+ import polars as pl
+ import pytest
+ from aces.config import TaskExtractorConfig
+-from aces_relaxations import relax
+ from omegaconf import DictConfig, OmegaConf
+ 
+ from aces_to_motor.model import ModelSpec
+@@ -82,7 +81,6 @@ def _setup_doctest_namespace(
+             "patch": patch,
+             "pl": pl,
+             "DictConfig": DictConfig,
+-            "relax": relax,
+             "sample_task_criteria_fp": sample_task_criteria_fp,
+             "sample_ACES_cfg": sample_ACES_cfg,
+             "sample_model": sample_model,
+diff --git a/pyproject.toml b/pyproject.toml
+index d5dd306..f6e259e 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -30,7 +30,7 @@ ACES_to_MOTOR_encode = "aces_to_motor.cli:encode_cli"
+ ACES_to_MOTOR_decode = "aces_to_motor.cli:decode_cli"
+ 
+ [tool.uv.sources]
+-aces-relaxations = { git = "https://github.com/McDermottHealthAI/aces-relaxations.git" }
++aces-relaxations = { git = "https://github.com/McDermottHealthAI/aces-relaxations.git", rev = "adf435787169047c6e0de662461b4c0d9932608e" }
+ 
+ [tool.setuptools.package-data]
+ aces_to_motor = ["configs/*.yaml"]
+@@ -92,6 +92,7 @@ select = [
+ [tool.ruff.lint.per-file-ignores]
+ "__init__.py" = ["F401"]  # Unused imports in __init__ files
+ "test_*" = ["DTZ001"]  # Ignore datetimez in test files
++"tests/synthetic_icu.py" = ["DTZ001"]  # Naive datetimes are correct for MEDS test data
+ 
+ [tool.ruff.lint.pep8-naming]
+ extend-ignore-names = ["*MEDS*", "*ACES*", "*NRT*", "D", "L"] # "D" is used for distributions/datasets
+diff --git a/src/aces_to_motor/cli.py b/src/aces_to_motor/cli.py
+index b7d468f..0ee94a2 100644
+--- a/src/aces_to_motor/cli.py
++++ b/src/aces_to_motor/cli.py
+@@ -10,7 +10,6 @@ from pathlib import Path
+ 
+ import hydra
+ import polars as pl
+-from aces.config import TaskExtractorConfig
+ from omegaconf import DictConfig, OmegaConf
+ 
+ from .decode import decode
+@@ -18,6 +17,7 @@ from .encode import encode
+ from .evaluate import DecodeOptions
+ from .model import ModelSpec
+ from .multi import decode_task, encode_tasks, task_costs
++from .rebase import load_task_config
+ 
+ CONFIG_PATH = str(Path(__file__).parent / "configs")
+ 
+@@ -61,16 +61,22 @@ def run_encode(cfg: DictConfig) -> Path:
+ 
+         specs = yaml.safe_load(Path(cfg.tasks_fp).read_text())
+         task_cfgs = {
+-            name: TaskExtractorConfig.load(spec["criteria_fp"], spec.get("predicates_fp"))
++            name: load_task_config(spec["criteria_fp"], spec.get("predicates_fp"))
+             for name, spec in specs.items()
+         }
+         index_dfs = {name: pl.read_parquet(spec["index_fp"]) for name, spec in specs.items()}
+-        bundle = encode_tasks(task_cfgs, model, index_dfs, options)
++        bundle = encode_tasks(
++            {name: loaded[0] for name, loaded in task_cfgs.items()},
++            model,
++            index_dfs,
++            options,
++            prepass_notes={name: loaded[1] for name, loaded in task_cfgs.items()},
++        )
+         return bundle.write(cfg.output_dir)
+ 
+-    task_cfg = TaskExtractorConfig.load(cfg.task.criteria_fp, cfg.task.get("predicates_fp"))
++    task_cfg, prepass_notes = load_task_config(cfg.task.criteria_fp, cfg.task.get("predicates_fp"))
+     index_df = pl.read_parquet(cfg.index_fp)
+-    encoded = encode(task_cfg, model, index_df, options)
++    encoded = encode(task_cfg, model, index_df, options, prepass_notes)
+     return encoded.write(cfg.output_dir)
+ 
+ 
+diff --git a/src/aces_to_motor/encode.py b/src/aces_to_motor/encode.py
+index 9dd04bf..d0095ba 100644
+--- a/src/aces_to_motor/encode.py
++++ b/src/aces_to_motor/encode.py
+@@ -29,19 +29,12 @@ from typing import Any
+ 
+ import polars as pl
+ from aces.config import TaskExtractorConfig
+-from aces_relaxations import (
+-    NormalizedTaskConfig,
+-    label_only,
+-    last_link_target,
+-    normalize,
+-    print_ACES,
+-    restrict_to_vocabulary,
+-    vocabulary_matches,
+-)
++from aces_relaxations import Branch, NormalizedTaskConfig, last_link_target, normalize, print_ACES
+ 
+ from .model import MODEL_NAME, ModelSpec
+ from .query import MotorQuery, shared_codes
+ from .schema import has_labels, validate_index
++from .vocabulary import restrict_to_vocabulary, vocabulary_matches
+ 
+ INDEX_FILENAME = "index.parquet"
+ TASK_TREE_FILENAME = "task_tree.txt"
+@@ -50,6 +43,20 @@ REPORT_FILENAME = "relaxation_report.md"
+ INFERENCE_COMMAND_FILENAME = "inference_command.sh"
+ 
+ 
++def label_only(normalized: NormalizedTaskConfig) -> Branch:
++    """Drops every condition branch, keeping the label branch alone.
++
++    Moved here from aces-relaxations @ 8639ddd (`reductions.label_only`); main dropped it because which
++    branches a model may ignore is the model's assumption. This assumes the conditions are independent
++    of the target, so conditioning on them would not change the target's distribution.
++
++    Examples:
++        >>> print(label_only(normalize(sample_ACES_cfg)))
++        gap: start + 1 day -> target: start -> discharge_or_death; label=death
++    """
++    return normalized.label_branch
++
++
+ @dataclass
+ class EncodeOptions:
+     """Options for the encode step.
+@@ -67,7 +74,10 @@ class EncodeOptions:
+ 
+ 
+ def to_model_query(
+-    task_cfg: TaskExtractorConfig, model: ModelSpec, options: EncodeOptions | None = None
++    task_cfg: TaskExtractorConfig,
++    model: ModelSpec,
++    options: EncodeOptions | None = None,
++    prepass_notes: list[str] | None = None,
+ ) -> tuple[MotorQuery, NormalizedTaskConfig]:
+     """Translates a future-only ACES configuration into a MOTOR query.
+ 
+@@ -76,6 +86,8 @@ def to_model_query(
+         model: The model the query is being encoded for; its ``vocabulary`` (when declared) restricts the
+             predicates.
+         options: Encode options.
++        prepass_notes: Records of rewrites already applied to the raw criteria before loading (for
++            example ``rebase.load_task_config``'s); they lead the query's notes.
+ 
+     Returns:
+         The MOTOR query payload and the normalized configuration it was reduced from.
+@@ -111,7 +123,8 @@ def to_model_query(
+     """
+     options = options or EncodeOptions()
+     task_cfg = copy.deepcopy(task_cfg)
+-    notes: list[str] = []
++    # Rewrites applied to the raw criteria before loading (``rebase.load_task_config``) come first.
++    notes: list[str] = list(prepass_notes or [])
+ 
+     if model.vocabulary is None:
+         unresolved = [
+@@ -282,6 +295,7 @@ def encode(
+     model: ModelSpec,
+     index_df: pl.DataFrame,
+     options: EncodeOptions | Mapping[str, Any] | None = None,
++    prepass_notes: list[str] | None = None,
+ ) -> EncodedQuery:
+     """Encodes a future-only ACES task over an index into a MOTOR query bundle.
+ 
+@@ -290,6 +304,8 @@ def encode(
+         model: The model to encode for.
+         index_df: The ``(subject_id, prediction_time[, boolean_value])`` rows to run inference over.
+         options: Encode options (an :class:`EncodeOptions` or a mapping of its fields).
++        prepass_notes: Records of rewrites already applied to the raw criteria before loading (see
++            :func:`aces_to_motor.rebase.load_task_config`); they lead the relaxation report.
+ 
+     Returns:
+         The encoded query.
+@@ -316,5 +332,5 @@ def encode(
+         options = EncodeOptions(**dict(options))
+ 
+     index_df = validate_index(index_df)
+-    payload, normalized = to_model_query(task_cfg, model, options)
++    payload, normalized = to_model_query(task_cfg, model, options, prepass_notes)
+     return EncodedQuery(normalized, index_df, model, payload, options)
+diff --git a/src/aces_to_motor/multi.py b/src/aces_to_motor/multi.py
+index 9bd6bc5..86a8e65 100644
+--- a/src/aces_to_motor/multi.py
++++ b/src/aces_to_motor/multi.py
+@@ -32,7 +32,6 @@ from .decode import attach_predictions
+ from .encode import (
+     INDEX_FILENAME,
+     METADATA_FILENAME,
+-    REPORT_FILENAME,
+     EncodedQuery,
+     EncodeOptions,
+     encode,
+@@ -151,6 +150,7 @@ def encode_tasks(
+     model: ModelSpec,
+     index_dfs: Mapping[str, pl.DataFrame],
+     options: EncodeOptions | Mapping[str, Any] | None = None,
++    prepass_notes: Mapping[str, list[str]] | None = None,
+ ) -> MultiTaskBundle:
+     """Encodes many future-only ACES tasks over one dataset into a shared-inference bundle.
+ 
+@@ -159,6 +159,8 @@ def encode_tasks(
+         model: The model to encode for.
+         index_dfs: Each task's ``(subject_id, prediction_time[, boolean_value])`` rows, by task name.
+         options: Encode options, shared by every task.
++        prepass_notes: Per task, records of rewrites applied to the raw criteria before loading (see
++            :func:`aces_to_motor.rebase.load_task_config`).
+ 
+     Returns:
+         The multi-task bundle.
+@@ -182,7 +184,11 @@ def encode_tasks(
+         raise ValueError(
+             f"Task names differ between configs and indexes: {sorted(task_cfgs)} vs {sorted(index_dfs)}."
+         )
+-    tasks = {name: encode(task_cfgs[name], model, index_dfs[name], options) for name in sorted(task_cfgs)}
++    notes = prepass_notes or {}
++    tasks = {
++        name: encode(task_cfgs[name], model, index_dfs[name], options, notes.get(name))
++        for name in sorted(task_cfgs)
++    }
+     return MultiTaskBundle(tasks=tasks, model=model)
+ 
+ 
+diff --git a/src/aces_to_motor/query.py b/src/aces_to_motor/query.py
+index d10c2bb..44cae49 100644
+--- a/src/aces_to_motor/query.py
++++ b/src/aces_to_motor/query.py
+@@ -14,7 +14,9 @@ from pathlib import Path
+ from typing import Any, Literal
+ 
+ from aces.config import TaskExtractorConfig
+-from aces_relaxations import MARGINAL_CODE, PredicateExpr, TargetWindow
++from aces_relaxations import PredicateExpr, TargetWindow
++
++from .vocabulary import MARGINAL_CODE
+ 
+ QUERY_FILENAME = "query.json"
+ 
+diff --git a/src/aces_to_motor/rebase.py b/src/aces_to_motor/rebase.py
+new file mode 100644
+index 0000000..ef84a81
+--- /dev/null
++++ b/src/aces_to_motor/rebase.py
+@@ -0,0 +1,158 @@
++"""Re-anchor trigger-rooted temporal windows on the prediction time, before normalization.
++
++MEDS-DEV tasks anchor criteria windows at the trigger (``gap: start: trigger, end: start + 48h``) while
++the prediction time is ``trigger + 24h``. aces-relaxations then rejects the task as not guaranteeably
++future-only (the label hangs off such a window), or drops the window as pre-prediction cohort selection
++and loses its future half. On every row the original configuration extracts, this rewrite gives the
++same label: a window ``(trigger, trigger + L]`` with ``L > Δ`` becomes ``(t₀, t₀ + (L - Δ)]`` with the
++same end, keeping only *never* constraints, which hold over every part of the window on a cohort row
++(``tests/test_rebase.py`` checks this against ACES).
++
++Ported from florian6973/meds-model-everyquery (``src/everyquery/aces_to_eq/rebase.py``), where the
++EveryQuery translator uses it for the same reason. It is model-independent and belongs in
++aces-relaxations, shared by both translators; it lives here until it moves there.
++"""
++
++from __future__ import annotations
++
++import copy
++import re
++import tempfile
++from datetime import timedelta
++from pathlib import Path
++from typing import Any
++
++import yaml
++from aces.config import TaskExtractorConfig
++from aces.utils import parse_timedelta
++from aces_relaxations.branches import render_timedelta
++
++STEP = "rebase_on_prediction_time"
++_OFFSET = re.compile(r"^\s*(trigger|start)\s*\+\s*(.+?)\s*$")
++
++
++def _offset(expr: Any, anchor: str) -> timedelta | None:
++    if not isinstance(expr, str):
++        return None
++    match = _OFFSET.match(expr)
++    if match is None or match[1] != anchor:
++        return None
++    return parse_timedelta(match[2])
++
++
++def _is_trigger(expr: Any) -> bool:
++    return isinstance(expr, str) and expr.strip() == "trigger"
++
++
++def _parse_constraint(value: Any) -> tuple[int | None, int | None]:
++    lo, hi = (part.strip() for part in str(value).strip("() ").split(","))
++    return (None if lo == "None" else int(lo), None if hi == "None" else int(hi))
++
++
++def prediction_offset(window: dict[str, Any]) -> timedelta | None:
++    """``Δ`` when the prediction time is ``trigger + Δ`` through this (index) window, else ``None``."""
++    side = window.get("index_timestamp")
++    start, end = window.get("start"), window.get("end")
++    if side == "end":
++        if (delta := _offset(end, "trigger")) is not None:
++            return delta
++        if _is_trigger(start):
++            return _offset(end, "start")
++    if side == "start":
++        if _is_trigger(start):
++            return timedelta(0)
++        return _offset(start, "trigger")
++    return None
++
++
++def rebase_on_prediction_time(criteria: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
++    """Return the rewritten raw criteria and one step per rewritten window.
++
++    Examples:
++        >>> criteria = {"trigger": "adm", "windows": {
++        ...     "input": {"start": None, "end": "trigger + 24h", "start_inclusive": True,
++        ...               "end_inclusive": True, "index_timestamp": "end"},
++        ...     "gap": {"start": "trigger", "end": "start + 48h", "start_inclusive": False,
++        ...             "end_inclusive": True, "has": {"death": "(None, 0)", "lab": "(1, None)"}},
++        ...     "target": {"start": "gap.end", "end": "start + 1d", "start_inclusive": False,
++        ...                "end_inclusive": True, "label": "death"}}}
++        >>> rebased, steps = rebase_on_prediction_time(criteria)
++        >>> for key, value in rebased["windows"]["gap"].items():
++        ...     print(f"{key}: {value}")
++        start: input.end
++        end: start + 1 day
++        start_inclusive: False
++        end_inclusive: True
++        has: {'death': '(None, 0)'}
++        >>> steps[0]["direction"], rebased["windows"]["target"]["start"]
++        ('exact', 'gap.end')
++    """
++    windows = criteria.get("windows") or {}
++    indexed = [(name, window) for name, window in windows.items() if window.get("index_timestamp")]
++    if len(indexed) != 1:
++        return criteria, []
++    index_name, index_window = indexed[0]
++    delta = prediction_offset(index_window)
++    if delta is None:
++        return criteria, []
++    node = f"{index_name}.{index_window['index_timestamp']}"
++
++    rebased = copy.deepcopy(criteria)
++    steps = []
++    for name, window in rebased["windows"].items():
++        if name == index_name or window.get("label") or not _is_trigger(window.get("start")):
++            continue
++        length = _offset(window.get("end"), "start")
++        if length is None or length <= delta:
++            continue
++        kept, dropped = {}, []
++        for predicate, constraint in (window.get("has") or {}).items():
++            _, hi = _parse_constraint(constraint)
++            (kept.__setitem__(predicate, constraint) if hi == 0 else dropped.append(predicate))
++        new_window = {
++            "start": node,
++            "end": f"start + {render_timedelta(length - delta)}",
++            "start_inclusive": False,
++            "end_inclusive": window.get("end_inclusive", True),
++        }
++        if kept:
++            new_window["has"] = kept
++        rebased["windows"][name] = new_window
++        detail = (
++            f"{name}: (trigger, trigger + {render_timedelta(length)}] -> "
++            f"({node}, {node} + {render_timedelta(length - delta)}]"
++        )
++        if dropped:
++            detail += f"; constraints only checkable over the whole window dropped: {sorted(dropped)}"
++        steps.append({"name": STEP, "kind": "label_preserving", "direction": "exact", "detail": detail})
++    return rebased, steps
++
++
++def load_task_config(
++    criteria_fp: str | Path, predicates_fp: str | Path | None = None, *, rebase: bool = True
++) -> tuple[TaskExtractorConfig, list[str]]:
++    """Load an ACES task, first rebasing trigger-rooted windows on the prediction time.
++
++    Returns the configuration and one note per rewritten window (``"rebase_on_prediction_time: ..."``),
++    which ``encode`` records ahead of the reductions in the relaxation report.
++
++    Examples:
++        >>> cfg, notes = load_task_config(sample_task_criteria_fp)
++        >>> notes  # the sample task's windows are already rooted at the prediction time
++        []
++    """
++    if not rebase:
++        return TaskExtractorConfig.load(
++            Path(criteria_fp), None if predicates_fp is None else Path(predicates_fp)
++        ), []
++    raw = yaml.safe_load(Path(criteria_fp).read_text())
++    rebased, steps = rebase_on_prediction_time(raw)
++    if not steps:
++        return TaskExtractorConfig.load(
++            Path(criteria_fp), None if predicates_fp is None else Path(predicates_fp)
++        ), []
++    with tempfile.TemporaryDirectory() as tmp:
++        rebased_fp = Path(tmp) / Path(criteria_fp).name
++        rebased_fp.write_text(yaml.safe_dump(rebased, sort_keys=False))
++        cfg = TaskExtractorConfig.load(rebased_fp, None if predicates_fp is None else Path(predicates_fp))
++    return cfg, [f"{STEP}: {step['detail']} (label-preserving)" for step in steps]
+diff --git a/src/aces_to_motor/vocabulary.py b/src/aces_to_motor/vocabulary.py
+new file mode 100644
+index 0000000..ad7d8e7
+--- /dev/null
++++ b/src/aces_to_motor/vocabulary.py
+@@ -0,0 +1,281 @@
++"""Restrict the plain predicates of a task configuration to a model's code vocabulary.
++
++Moved here from aces-relaxations @ 8639dddfc1982465d70106e4daf6a65efa687cd0 (`vocabulary.py`), unchanged
++apart from this paragraph: aces-relaxations main (PR #18) kept only the model-independent normal form,
++degeneracies, and constraint simplification, and a vocabulary is a property of the model.
++
++Tokenized and time-to-event foundation models can only reason about a fixed set of codes. This relaxation
++rewrites each plain predicate into the subset of vocabulary codes it matches (an exact code, a regex, or an
++``any`` list), drops value constraints such models cannot express, and replaces predicates that match nothing
++with a designated *marginal* sentinel code that a downstream converter can interpret as "behaves like the
++average expressible code".
++"""
++
++import re
++from collections.abc import Iterable
++from typing import Literal
++
++from aces.config import PlainPredicateConfig, TaskExtractorConfig
++
++MARGINAL_CODE = "_MARGINAL_"
++
++UnmatchedPolicy = Literal["marginal", "keep", "error"]
++
++
++def matching_codes(predicate: PlainPredicateConfig, vocabulary: Iterable[str]) -> list[str]:
++    r"""Returns the vocabulary codes a plain predicate's code specification matches, sorted.
++
++    Args:
++        predicate: The plain predicate.
++        vocabulary: The codes the model can express.
++
++    Returns:
++        The matching codes. An exact code matches itself; a ``regex`` is searched (not anchored) within each
++        code, as ACES does; an ``any`` list matches its members.
++
++    Examples:
++        >>> vocab = ["ICD9//250.1", "ICD9//250.2", "ICD9//400", "MEDS_DEATH"]
++        >>> matching_codes(PlainPredicateConfig("MEDS_DEATH"), vocab)
++        ['MEDS_DEATH']
++        >>> matching_codes(PlainPredicateConfig("MEDS_BIRTH"), vocab)
++        []
++        >>> matching_codes(PlainPredicateConfig(code={"regex": r"ICD9//250\..*"}), vocab)
++        ['ICD9//250.1', 'ICD9//250.2']
++        >>> matching_codes(PlainPredicateConfig(code={"any": ["ICD9//400", "ICD9//401"]}), vocab)
++        ['ICD9//400']
++        >>> matching_codes(PlainPredicateConfig(code={"all": ["ICD9//400"]}), vocab)
++        Traceback (most recent call last):
++            ...
++        ValueError: Unsupported code specification: {'all': ['ICD9//400']}.
++    """
++    vocabulary = set(vocabulary)
++    match predicate.code:
++        case str() as code:
++            matches = [code] if code in vocabulary else []
++        case {"regex": pattern}:
++            regex = re.compile(pattern)
++            matches = [c for c in vocabulary if regex.search(c)]
++        case {"any": codes}:
++            matches = [c for c in codes if c in vocabulary]
++        case other:
++            raise ValueError(f"Unsupported code specification: {other}.")
++    return sorted(matches)
++
++
++VALUE_BIN = re.compile(r"^(?P<base>.*)//value_(?P<lo_br>[\[(])(?P<lo>[^,]+),(?P<hi>[^\])]+)(?P<hi_br>[\])])$")
++
++
++def _parse_bound(text: str) -> float:
++    text = text.strip().lower()
++    if text in ("inf", "+inf"):
++        return float("inf")
++    if text == "-inf":
++        return float("-inf")
++    return float(text)
++
++
++def quantized_value_codes(
++    predicate: PlainPredicateConfig,
++    vocabulary: Iterable[str],
++    partial: Literal["include", "exclude"] = "include",
++) -> list[str]:
++    r"""Returns the quantized value-bin codes a value-constrained plain predicate matches.
++
++    Everything-is-code tokenizations join a code with a bin of its numeric value into one code, named like
++    ``HR//value_[102.6,105.1)``. A predicate such as "``HR`` with value at least 100" then corresponds to the
++    set of ``HR`` bin codes whose interval lies in ``[100, inf)``.
++
++    Args:
++        predicate: A plain predicate with ``value_min`` and / or ``value_max``.
++        vocabulary: The codes the model can express.
++        partial: What to do with a bin that only partly overlaps the constraint's range: include it (a
++            weakening) or exclude it (a strengthening).
++
++    Returns:
++        The matching bin codes, sorted. A predicate without value constraints matches nothing here (use
++        ``matching_codes``).
++
++    Examples:
++        >>> vocab = [
++        ...     "HR//value_[-inf,60.0)", "HR//value_[60.0,100.0)", "HR//value_[100.0,120.0)",
++        ...     "HR//value_[120.0,inf)", "HR", "SBP//value_[90.0,140.0)",
++        ... ]
++        >>> quantized_value_codes(PlainPredicateConfig("HR", value_min=100), vocab)
++        ['HR//value_[100.0,120.0)', 'HR//value_[120.0,inf)']
++        >>> quantized_value_codes(PlainPredicateConfig("HR", value_min=110), vocab)
++        ['HR//value_[100.0,120.0)', 'HR//value_[120.0,inf)']
++        >>> quantized_value_codes(PlainPredicateConfig("HR", value_min=110), vocab, partial="exclude")
++        ['HR//value_[120.0,inf)']
++        >>> quantized_value_codes(PlainPredicateConfig("HR", value_max=60, value_max_inclusive=False), vocab)
++        ['HR//value_[-inf,60.0)']
++        >>> quantized_value_codes(PlainPredicateConfig(code={"regex": "^HR$"}, value_min=100), vocab)
++        ['HR//value_[100.0,120.0)', 'HR//value_[120.0,inf)']
++        >>> quantized_value_codes(PlainPredicateConfig("HR"), vocab)
++        []
++    """
++    if predicate.value_min is None and predicate.value_max is None:
++        return []
++
++    lo = float("-inf") if predicate.value_min is None else float(predicate.value_min)
++    hi = float("inf") if predicate.value_max is None else float(predicate.value_max)
++
++    bins: dict[str, list[tuple[str, float, float]]] = {}
++    for code in vocabulary:
++        m = VALUE_BIN.match(code)
++        if m:
++            bins.setdefault(m["base"], []).append((code, _parse_bound(m["lo"]), _parse_bound(m["hi"])))
++
++    base_predicate = PlainPredicateConfig(predicate.code)
++    bases = matching_codes(base_predicate, bins)
++
++    out = []
++    for base in bases:
++        for code, b_lo, b_hi in bins[base]:
++            inside = lo <= b_lo and b_hi <= hi
++            overlaps = b_lo < hi and lo < b_hi
++            if inside or (partial == "include" and overlaps):
++                out.append(code)
++    return sorted(out)
++
++
++def vocabulary_matches(task_cfg: TaskExtractorConfig, vocabulary: Iterable[str]) -> dict[str, list[str]]:
++    """Returns, for each plain predicate, the vocabulary codes it matches.
++
++    Examples:
++        >>> vocabulary_matches(sample_ACES_cfg, ["ICU_ADMISSION", "MEDS_DEATH", "LAB//A"])
++        {'icu_admission': ['ICU_ADMISSION'], 'icu_discharge': [], 'death': ['MEDS_DEATH']}
++    """
++    vocabulary = set(vocabulary)
++    return {name: matching_codes(pred, vocabulary) for name, pred in task_cfg.plain_predicates.items()}
++
++
++def restrict_to_vocabulary(
++    task_cfg: TaskExtractorConfig,
++    vocabulary: Iterable[str],
++    unmatched: UnmatchedPolicy = "marginal",
++    marginal_code: str = MARGINAL_CODE,
++    drop_value_constraints: bool = True,
++    quantized_values: bool = False,
++) -> TaskExtractorConfig:
++    r"""Rewrites every plain predicate into the vocabulary codes it matches.
++
++    The configuration is modified in place and returned. Predicates matching one code become that code;
++    predicates matching several become an ``any`` list; predicates matching none are handled per
++    ``unmatched``.
++
++    Args:
++        task_cfg: The task configuration to modify.
++        vocabulary: The codes the model can express.
++        unmatched: What to do with predicates matching no vocabulary code: replace their code with
++            ``marginal_code`` (``"marginal"``), leave them untouched (``"keep"``), or raise (``"error"``).
++        marginal_code: The sentinel code standing in for unmatched predicates.
++        drop_value_constraints: Whether to drop ``value_min`` / ``value_max`` bounds (a weakening). If
++            ``False``, predicates with value bounds raise.
++        quantized_values: Whether to resolve value-constrained predicates onto the vocabulary's quantized
++            value-bin codes (see ``quantized_value_codes``) instead of dropping the constraint. Such a
++            predicate then matches its bin codes and carries no value constraint.
++
++    Returns:
++        The modified configuration.
++
++    Raises:
++        ValueError: Per ``unmatched`` and ``drop_value_constraints``.
++
++    Examples:
++        >>> from aces.config import DerivedPredicateConfig, EventConfig, WindowConfig
++        >>> from aces_relaxations import print_ACES
++        >>> def make_cfg():
++        ...     return TaskExtractorConfig(
++        ...         predicates={
++        ...             "admission": PlainPredicateConfig("ADMISSION"),
++        ...             "dm": PlainPredicateConfig(code={"regex": r"ICD9//250\..*"}),
++        ...             "high_glucose": PlainPredicateConfig("LAB//GLUCOSE", value_min=200),
++        ...             "death": PlainPredicateConfig("MEDS_DEATH"),
++        ...             "dm_or_death": DerivedPredicateConfig("or(dm, death)"),
++        ...         },
++        ...         trigger=EventConfig("admission"),
++        ...         windows={
++        ...             "input": WindowConfig("trigger", "start + 1d", True, True, index_timestamp="end"),
++        ...             "target": WindowConfig(
++        ...                 "input.end", "start + 30d", False, True, label="dm_or_death",
++        ...                 has={"high_glucose": "(None, 0)"},
++        ...             ),
++        ...         },
++        ...     )
++        >>> vocab = ["ADMISSION", "ICD9//250.1", "ICD9//250.2", "LAB//GLUCOSE"]
++        >>> cfg = restrict_to_vocabulary(make_cfg(), vocab)
++        >>> for name, pred in cfg.plain_predicates.items(): print(f"{name}: {pred.code} {pred.value_min}")
++        admission: ADMISSION None
++        dm: {'any': ['ICD9//250.1', 'ICD9//250.2']} None
++        high_glucose: LAB//GLUCOSE None
++        death: _MARGINAL_ None
++
++    The derived predicates and windows are untouched, so the configuration remains valid:
++
++        >>> print_ACES(cfg)
++        trigger
++        └── (+1 day, 0:00:00) input.end; **Prediction Time**
++            └── (+30 days, 0:00:00) target.end (no high_glucose); **Label: Presence of dm_or_death**
++
++    Other policies:
++
++        >>> cfg = restrict_to_vocabulary(make_cfg(), vocab, unmatched="keep")
++        >>> cfg.plain_predicates["death"].code
++        'MEDS_DEATH'
++        >>> restrict_to_vocabulary(make_cfg(), vocab, unmatched="error")
++        Traceback (most recent call last):
++            ...
++        ValueError: Predicates match no vocabulary code: ['death'].
++        >>> restrict_to_vocabulary(make_cfg(), vocab, drop_value_constraints=False)
++        Traceback (most recent call last):
++            ...
++        ValueError: Predicates have value constraints, which cannot be expressed: ['high_glucose'].
++
++    With ``quantized_values``, a value-constrained predicate becomes the value-bin codes it matches:
++
++        >>> binned = ["ADMISSION", "LAB//GLUCOSE//value_[0.0,200.0)", "LAB//GLUCOSE//value_[200.0,inf)"]
++        >>> cfg = restrict_to_vocabulary(make_cfg(), binned, quantized_values=True)
++        >>> cfg.plain_predicates["high_glucose"].code, cfg.plain_predicates["high_glucose"].value_min
++        ('LAB//GLUCOSE//value_[200.0,inf)', None)
++
++        >>> restrict_to_vocabulary(make_cfg(), vocab, unmatched="sometimes")
++        Traceback (most recent call last):
++            ...
++        ValueError: Unknown unmatched policy 'sometimes'; expected one of ['marginal', 'keep', 'error'].
++    """
++    if unmatched not in ("marginal", "keep", "error"):
++        raise ValueError(
++            f"Unknown unmatched policy '{unmatched}'; expected one of ['marginal', 'keep', 'error']."
++        )
++
++    vocabulary = list(vocabulary)
++    matches = vocabulary_matches(task_cfg, vocabulary)
++
++    with_values = [
++        n for n, p in task_cfg.plain_predicates.items() if p.value_min is not None or p.value_max is not None
++    ]
++    if quantized_values:
++        for name in with_values:
++            matches[name] = quantized_value_codes(task_cfg.plain_predicates[name], vocabulary)
++        drop_value_constraints = True
++    if with_values and not drop_value_constraints:
++        raise ValueError(f"Predicates have value constraints, which cannot be expressed: {with_values}.")
++
++    unmatched_names = [n for n, m in matches.items() if not m]
++    if unmatched_names and unmatched == "error":
++        raise ValueError(f"Predicates match no vocabulary code: {unmatched_names}.")
++
++    for name, pred in task_cfg.plain_predicates.items():
++        codes = matches[name]
++        if codes:
++            pred.code = codes[0] if len(codes) == 1 else {"any": codes}
++        elif unmatched == "marginal":
++            pred.code = marginal_code
++
++        if drop_value_constraints:
++            pred.value_min = None
++            pred.value_max = None
++            pred.value_min_inclusive = None
++            pred.value_max_inclusive = None
++
++    return task_cfg
+diff --git a/tests/synthetic_icu.py b/tests/synthetic_icu.py
+new file mode 100644
+index 0000000..6c28f83
+--- /dev/null
++++ b/tests/synthetic_icu.py
+@@ -0,0 +1,116 @@
++"""A small synthetic ICU cohort in MEDS form, shaped like the MEDS-DEV MIMIC-IV tasks.
++
++Every subject has a birth, background visits, one hospital stay containing one ICU stay, sodium labs
++with numeric values during the ICU stay, and either an ICU death or an ICU then hospital discharge.
++A hidden risk state shows in the history (the ``RISK//HIGH`` marker, lower sodium, higher heart rate)
++and, with ``signal=True``, raises the probability of ICU death. With ``signal=False`` death is drawn
++independently of everything recorded, so no model can predict it: the negative control.
++
++ICU admissions and discharges come from two care units, so ACES regex predicates such as
++``^ICU_DISCHARGE//.*`` resolve to a code family (an ontology node in EveryQuery).
++"""
++
++from __future__ import annotations
++
++import json
++import random
++from datetime import datetime, timedelta
++from pathlib import Path
++
++import polars as pl
++
++RISK_CODE = "RISK//HIGH"
++BACKGROUND_CODES = [f"DX//{index}" for index in range(8)]
++CARE_UNITS = ["MICU", "SICU"]
++# Two sources of the same lab, as MIMIC-IV has (chartevents and labevents sodium).
++SODIUM_CODES = ("LAB//NA//mEq/L", "LAB//NA_POC//mEq/L")
++HR_CODE = "VITAL//HR//bpm"
++POTASSIUM_CODE = "LAB//K//mEq/L"  # another lab, so the ontology node LAB is wider than sodium
++SPLITS = ("train", "tuning", "held_out")
++
++
++def build_icu_dataset(
++    root: Path,
++    *,
++    n_per_split: tuple[int, int, int] = (300, 80, 160),
++    seed: int = 0,
++    signal: bool = True,
++) -> Path:
++    """Write the cohort under ``root`` (``data/{split}/0.parquet`` and ``metadata/``) and return it."""
++    root = Path(root)
++    rng = random.Random(seed)
++    subject_splits = []
++    subject_id = 1
++    for split, size in zip(SPLITS, n_per_split, strict=True):
++        events = []
++        for _ in range(size):
++            events.extend(_subject(rng, subject_id, signal))
++            subject_splits.append({"subject_id": subject_id, "split": split})
++            subject_id += 1
++        out = root / "data" / split
++        out.mkdir(parents=True, exist_ok=True)
++        (
++            pl.DataFrame(events, schema_overrides={"numeric_value": pl.Float32})
++            .with_columns(pl.col("subject_id").cast(pl.Int64), pl.col("time").cast(pl.Datetime("us")))
++            .sort("subject_id", "time", nulls_last=False)
++            .write_parquet(out / "0.parquet")
++        )
++    metadata = root / "metadata"
++    metadata.mkdir(parents=True, exist_ok=True)
++    pl.DataFrame(subject_splits, schema={"subject_id": pl.Int64, "split": pl.String}).write_parquet(
++        metadata / "subject_splits.parquet"
++    )
++    pl.DataFrame(
++        {
++            "code": [RISK_CODE, *SODIUM_CODES, POTASSIUM_CODE, HR_CODE, *BACKGROUND_CODES],
++            "description": None,
++            "parent_codes": None,
++        },
++        schema={"code": pl.String, "description": pl.String, "parent_codes": pl.List(pl.String)},
++    ).write_parquet(metadata / "codes.parquet")
++    (metadata / "dataset.json").write_text(
++        json.dumps({"dataset_name": "synthetic_icu", "dataset_version": "1", "meds_version": "0.4.1"})
++    )
++    return root
++
++
++def _subject(rng: random.Random, subject_id: int, signal: bool) -> list[dict]:
++    def event(time, code, value=None):
++        return {"subject_id": subject_id, "time": time, "code": code, "numeric_value": value}
++
++    birth = datetime(1940, 1, 1) + timedelta(days=rng.randrange(365 * 40))
++    out = [event(birth, "MEDS_BIRTH")]
++    high_risk = rng.random() < 0.5
++    visit = datetime(2015, 1, 1) + timedelta(days=rng.randrange(365 * 3))
++    for _ in range(rng.randint(3, 6)):
++        visit += timedelta(days=rng.randint(10, 120))
++        out.append(event(visit, rng.choice(BACKGROUND_CODES)))
++        out.append(event(visit + timedelta(minutes=5), HR_CODE, rng.gauss(80, 10)))
++    if high_risk:
++        out.append(event(visit + timedelta(hours=1), RISK_CODE))
++
++    # The history (marker, sodium, heart rate) always follows high_risk. Death does only with signal=True;
++    # with signal=False it is drawn independently of everything recorded, the negative control.
++    risky = high_risk
++    hospital_in = visit + timedelta(days=rng.randint(5, 60))
++    out.append(event(hospital_in, "HOSPITAL_ADMISSION//EMERGENCY"))
++    unit = rng.choice(CARE_UNITS)
++    icu_in = hospital_in + timedelta(hours=rng.randint(2, 30))
++    out.append(event(icu_in, f"ICU_ADMISSION//{unit}"))
++    stay_hours = rng.randint(30, 160)
++    dies = rng.random() < ((0.6 if risky else 0.1) if signal else 0.35)
++    death_at = icu_in + timedelta(hours=rng.randint(49, max(50, stay_hours))) if dies else None
++    end = death_at or icu_in + timedelta(hours=stay_hours)
++    sodium_mean = 131 if risky else 141
++    t = icu_in + timedelta(hours=2)
++    while t < end:
++        out.append(event(t, rng.choice(SODIUM_CODES), rng.gauss(sodium_mean, 4)))
++        out.append(event(t + timedelta(minutes=1), HR_CODE, rng.gauss(95 if risky else 80, 12)))
++        out.append(event(t + timedelta(minutes=2), POTASSIUM_CODE, rng.gauss(4.1, 0.4)))
++        t += timedelta(hours=rng.randint(6, 14))
++    if dies:
++        out.append(event(death_at, "MEDS_DEATH"))
++    else:
++        out.append(event(end, f"ICU_DISCHARGE//{unit}"))
++        out.append(event(end + timedelta(hours=rng.randint(12, 72)), "HOSPITAL_DISCHARGE//HOME"))
++    return out
+diff --git a/tests/tasks/hyponatremia_first_24h.yaml b/tests/tasks/hyponatremia_first_24h.yaml
+new file mode 100644
+index 0000000..3f31e4a
+--- /dev/null
++++ b/tests/tasks/hyponatremia_first_24h.yaml
+@@ -0,0 +1,70 @@
++metadata:
++  description: >-
++    This task predicts whether the patient will have low _sodium_ values (hyponatremia) within the
++    next 24 hours, given the first 24 hours of their admission to the _hospital_. To be included,
++    1) patients must have at least one measurement for _sodium_ within the next 24 hours after their
++    admission to the hospital, 2) patients must not have shown low _sodium_ values previously, and
++    3) their length of stay in the hospital must be at least 48 hours.
++  links: []
++  contacts:
++    - name: "Jungwoo Oh"
++      github_username: "jwoo5"
++  supported_datasets:
++    - MIMIC-IV
++
++predicates:
++  hospital_admission: ???
++  hospital_discharge: ???
++  birth:
++    code: { regex: "MEDS_BIRTH.*" }
++  death:
++    code: { regex: "MEDS_DEATH.*" }
++  discharge_or_death:
++    expr: or(death, hospital_discharge)
++
++  # Plain predicates
++  sodium:
++    code: ???
++  abnormally_low_sodium:
++    code: ???
++    value_min: null
++    value_max: 135 # mEq/L
++    value_max_inclusive: False
++
++trigger: hospital_admission
++
++windows:
++  input:
++    start: null
++    end: trigger + 24h
++    start_inclusive: True
++    end_inclusive: True
++    index_timestamp: end
++    # do not allow to have shown low sodium values previously
++    has:
++      abnormally_low_sodium: (None, 0)
++  # do not allow hospital discharge to happen within the input + target window
++  no_discharge:
++    start: trigger
++    end: start + 48h
++    start_inclusive: False
++    end_inclusive: True
++    has:
++      hospital_admission: (None, 0)
++      discharge_or_death: (None, 0)
++  # do not allow to include children (age <= 18) patients
++  no_children:
++    start: end - 6570d # 18 years = 365 * 18 days
++    end: trigger
++    start_inclusive: True
++    end_inclusive: True
++    has:
++      birth: (None, 0)
++  target:
++    start: input.end
++    end: start + 24h
++    start_inclusive: False
++    end_inclusive: True
++    has:
++      sodium: (1, None)
++    label: abnormally_low_sodium
+diff --git a/tests/tasks/mortality_in_icu_first_24h.yaml b/tests/tasks/mortality_in_icu_first_24h.yaml
+new file mode 100644
+index 0000000..6d1857c
+--- /dev/null
++++ b/tests/tasks/mortality_in_icu_first_24h.yaml
+@@ -0,0 +1,49 @@
++metadata:
++  description: >-
++    This file specifies the base configuration for the prediction of in ICU mortality, leveraging only the
++    first 24 hours of data after ICU admission, with a 24 hour gap between the input window and the target
++    window. Patients who die or are discharged from the ICU in the gap window are excluded. Patients who die
++    in the same hospital stay but in a subsequent ICU stay are **not** positive labels for this task. Note
++    that this task is in-**ICU** mortality, not in-**hospital** mortality or **30-day** mortality, which are
++    different tasks. Note that this task is predicting the outcome for a patient's entire ICU admission, not
++    just the first 24 hours or the subsequent 24 hours after the trigger event. Imminent mortality (on various
++    time-scales) are different tasks.
++  links: []
++  contacts:
++    - name: "Matthew McDermott"
++      github_username: "mmcdermott"
++  supported_datasets:
++    - AUMCdb
++    - MIMIC-IV
++
++predicates:
++  icu_admission: ???
++  icu_discharge: ???
++  death:
++    code: { regex: "MEDS_DEATH.*" }
++  discharge_or_death:
++    expr: or(icu_discharge, death)
++
++trigger: icu_admission
++
++windows:
++  input:
++    start: null
++    end: trigger + 24h
++    start_inclusive: True
++    end_inclusive: True
++    index_timestamp: end
++  gap:
++    start: trigger
++    end: start + 48h
++    start_inclusive: False
++    end_inclusive: True
++    has:
++      icu_admission: (None, 0)
++      discharge_or_death: (None, 0)
++  target:
++    start: gap.end
++    end: start -> discharge_or_death
++    start_inclusive: False
++    end_inclusive: True
++    label: death
+diff --git a/tests/tasks/predicates.yaml b/tests/tasks/predicates.yaml
+new file mode 100644
+index 0000000..515aa50
+--- /dev/null
++++ b/tests/tasks/predicates.yaml
+@@ -0,0 +1,31 @@
++# Dataset predicates for tests/synthetic_ehr.py, named and shaped like MEDS-DEV's MIMIC-IV predicates.
++# The two task files next to this one are verbatim copies of MEDS-DEV @ 19a8aa3:
++#   mortality_in_icu_first_24h.yaml  <- src/MEDS_DEV/tasks/mortality/in_icu/first_24h.yaml
++#   hyponatremia_first_24h.yaml      <- src/MEDS_DEV/tasks/abnormal_lab/blood_chemistry/hyponatremia/first_24h.yaml
++predicates:
++  hospital_admission:
++    code: { regex: "^HOSPITAL_ADMISSION//.*" }
++  hospital_discharge:
++    code: { regex: "^HOSPITAL_DISCHARGE//.*" }
++  icu_admission:
++    code: { regex: "^ICU_ADMISSION//.*" }
++  icu_discharge:
++    code: { regex: "^ICU_DISCHARGE//.*" }
++  sodium_1:
++    code: LAB//NA//mEq/L
++  sodium_2:
++    code: LAB//NA_POC//mEq/L
++  abnormally_low_sodium_1:
++    code: LAB//NA//mEq/L
++    value_min: null
++    value_max: 135
++    value_max_inclusive: False
++  abnormally_low_sodium_2:
++    code: LAB//NA_POC//mEq/L
++    value_min: null
++    value_max: 135
++    value_max_inclusive: False
++  sodium:
++    expr: or(sodium_1, sodium_2)
++  abnormally_low_sodium:
++    expr: or(abnormally_low_sodium_1, abnormally_low_sodium_2)
+diff --git a/tests/test_rebase.py b/tests/test_rebase.py
+new file mode 100644
+index 0000000..ce3f387
+--- /dev/null
++++ b/tests/test_rebase.py
+@@ -0,0 +1,114 @@
++"""The prediction-time rebase is label-preserving, and makes MEDS-DEV's ICU mortality task posable.
++
++The cohort (`synthetic_icu.py`) and the two task files (`tasks/`) are ported from
++florian6973/meds-model-everyquery's tests, where the same rebase is checked the same way: on every row
++the original task extracts, ACES must give the rebased task the same label.
++"""
++
++from datetime import datetime
++from pathlib import Path
++
++import polars as pl
++import pytest
++import yaml
++from aces.config import PlainPredicateConfig, TaskExtractorConfig
++from aces_relaxations import extract, is_future_only
++from synthetic_icu import build_icu_dataset
++
++from aces_to_motor import ModelSpec, encode
++from aces_to_motor.rebase import STEP, load_task_config, rebase_on_prediction_time
++from aces_to_motor.vocabulary import MARGINAL_CODE, matching_codes, restrict_to_vocabulary, vocabulary_matches
++
++TASKS = Path(__file__).parent / "tasks"
++PREDICATES = TASKS / "predicates.yaml"
++MORTALITY = TASKS / "mortality_in_icu_first_24h.yaml"
++HYPONATREMIA = TASKS / "hyponatremia_first_24h.yaml"
++KEYS = ["subject_id", "prediction_time"]
++
++
++@pytest.fixture(scope="module")
++def raw_events(tmp_path_factory) -> pl.DataFrame:
++    """The synthetic ICU cohort's raw MEDS events."""
++    meds = build_icu_dataset(tmp_path_factory.mktemp("meds"))
++    return pl.concat([pl.read_parquet(p) for p in sorted((meds / "data").rglob("*.parquet"))])
++
++
++@pytest.mark.parametrize("task", [MORTALITY, HYPONATREMIA], ids=["mortality", "hyponatremia"])
++def test_rebase_preserves_every_label_on_the_original_cohort(task, raw_events, tmp_path):
++    """ACES gives the rebased task the same rows and labels as the original."""
++    rebased, steps = rebase_on_prediction_time(yaml.safe_load(task.read_text()))
++    assert steps and all(s["direction"] == "exact" for s in steps)
++    rebased_file = tmp_path / "rebased.yaml"
++    rebased_file.write_text(yaml.safe_dump(rebased))
++
++    original = extract(TaskExtractorConfig.load(task, PREDICATES), raw_events)
++    after = extract(TaskExtractorConfig.load(rebased_file, PREDICATES), raw_events)
++    assert original.height > 20 and original["boolean_value"].n_unique() == 2
++    joined = original.join(after, on=KEYS, how="left", suffix="_rebased")
++    assert joined["boolean_value_rebased"].null_count() == 0, (
++        "the rebased task must extract every original row"
++    )
++    assert (joined["boolean_value"] == joined["boolean_value_rebased"]).all()
++
++
++def test_mortality_is_posable_only_after_the_rebase(tmp_path):
++    """In-ICU mortality is rejected as written and encodes after the rebase, which is recorded first."""
++    original = TaskExtractorConfig.load(MORTALITY, PREDICATES)
++    assert not is_future_only(original), (
++        "MEDS-DEV's in-ICU mortality hangs its label off a trigger-rooted gap"
++    )
++
++    cfg, notes = load_task_config(MORTALITY, PREDICATES)
++    assert is_future_only(cfg)
++    assert notes and notes[0].startswith(f"{STEP}: gap:")
++
++    model = ModelSpec(
++        tmp_path, metadata={"vocabulary": ["ICU_DISCHARGE//MICU", "ICU_DISCHARGE//SICU", "MEDS_DEATH"]}
++    )
++    index = pl.DataFrame({"subject_id": [1], "prediction_time": [datetime(2020, 1, 2)]})
++    encoded = encode(cfg, model, index, None, notes)
++    assert encoded.payload.notes[0] == notes[0], "the rebase is recorded first in the relaxation report"
++    assert "rebase_on_prediction_time" in encoded.report
++    assert encoded.payload.codes == ["ICU_DISCHARGE//MICU", "ICU_DISCHARGE//SICU", "MEDS_DEATH"]
++
++
++def test_a_task_already_rooted_at_the_prediction_time_is_untouched(sample_task_criteria_fp):
++    """No trigger-rooted window, no rewrite."""
++    raw = yaml.safe_load(Path(sample_task_criteria_fp).read_text())
++    assert rebase_on_prediction_time(raw) == (raw, [])
++
++
++# ---------------------------------------------------------------------------------------------
++# The vocabulary functions moved from aces-relaxations @ 8639ddd
++# ---------------------------------------------------------------------------------------------
++
++
++def test_restriction_maps_codes_regexes_and_lists_and_marks_unmatched_predicates_marginal():
++    """Every restricted code is a vocabulary code or the marginal sentinel; value bounds are dropped."""
++    cfg = TaskExtractorConfig.load(HYPONATREMIA, PREDICATES)
++    vocabulary = ["LAB//NA//mEq/L", "MEDS_DEATH", "HOSPITAL_ADMISSION//EMERGENCY"]
++    matches = vocabulary_matches(cfg, vocabulary)
++    assert set(matches) == set(cfg.plain_predicates)
++    assert all(set(codes) <= set(vocabulary) for codes in matches.values())
++    restricted = restrict_to_vocabulary(TaskExtractorConfig.load(HYPONATREMIA, PREDICATES), vocabulary)
++    for name, predicate in restricted.plain_predicates.items():
++        assert predicate.value_min is None and predicate.value_max is None, f"{name} kept a value bound"
++        code = predicate.code
++        codes = [code] if isinstance(code, str) else code["any"]
++        assert all(c == MARGINAL_CODE or c in vocabulary for c in codes), (name, code)
++
++
++def test_matching_codes_resolves_a_regex_against_the_vocabulary():
++    """A regex predicate resolves to the vocabulary codes it matches."""
++    predicate = PlainPredicateConfig(code={"regex": "^ICU_DISCHARGE//.*"})
++    assert matching_codes(predicate, ["ICU_DISCHARGE//MICU", "ICU_DISCHARGE//SICU", "MEDS_DEATH"]) == [
++        "ICU_DISCHARGE//MICU",
++        "ICU_DISCHARGE//SICU",
++    ]
++
++
++def test_unmatched_error_policy_raises():
++    """`unmatched="error"` refuses a predicate matching no code."""
++    cfg = TaskExtractorConfig.load(MORTALITY, PREDICATES)
++    with pytest.raises(ValueError, match="match no vocabulary code"):
++        restrict_to_vocabulary(cfg, ["UNRELATED"], unmatched="error")
+diff --git a/uv.lock b/uv.lock
+index cc9643b..5bd2a67 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -4,8 +4,8 @@ requires-python = ">=3.12"
+ 
+ [[package]]
+ name = "aces-relaxations"
+-version = "0.1.dev18+g8639dddfc"
+-source = { git = "https://github.com/McDermottHealthAI/aces-relaxations.git#8639dddfc1982465d70106e4daf6a65efa687cd0" }
++version = "0.1.dev46+gadf435787"
++source = { git = "https://github.com/McDermottHealthAI/aces-relaxations.git?rev=adf435787169047c6e0de662461b4c0d9932608e#adf435787169047c6e0de662461b4c0d9932608e" }
+ dependencies = [
+     { name = "bigtree" },
+     { name = "es-aces" },
+@@ -38,7 +38,7 @@ dev = [
+ 
+ [package.metadata]
+ requires-dist = [
+-    { name = "aces-relaxations", git = "https://github.com/McDermottHealthAI/aces-relaxations.git" },
++    { name = "aces-relaxations", git = "https://github.com/McDermottHealthAI/aces-relaxations.git?rev=adf435787169047c6e0de662461b4c0d9932608e" },
+     { name = "es-aces", specifier = ">=0.7.3" },
+     { name = "hydra-core", specifier = "~=1.3.2" },
+     { name = "meds", specifier = "~=0.4.1" },
+-- 
+2.43.0
+

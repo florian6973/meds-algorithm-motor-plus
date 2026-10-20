@@ -34,7 +34,7 @@ def _predicate_roles(normalized) -> dict[str, set[str]]:
     """
     import re
 
-    from aces_relaxations import leaf_predicates
+    from aces_relaxations import predicate_expr
 
     roles: dict[str, set[str]] = {"label": set(), "bound": set(), "criteria": set()}
     for window in normalized.windows.values():
@@ -44,19 +44,22 @@ def _predicate_roles(normalized) -> dict[str, set[str]]:
         for endpoint in (window.start, window.end):
             roles["bound"].update(re.findall(r"(?:->|<-)\s*([A-Za-z_][\w]*)", str(endpoint or "")))
     return {
-        role: set().union(*(set(leaf_predicates(normalized, name)) for name in names - {"index_event"}))
+        role: set().union(*(set(predicate_expr(normalized, name).leaves) for name in names - {"index_event"}))
         for role, names in roles.items()
     }
 
 
 def encode(request: dict) -> dict:
     import polars as pl
-    from aces.config import TaskExtractorConfig
-    from aces_relaxations import normalize, vocabulary_matches
+    from aces_relaxations import normalize
 
     from aces_to_motor import ModelSpec, encode as encode_task
+    from aces_to_motor.rebase import load_task_config
+    from aces_to_motor.vocabulary import vocabulary_matches
 
-    task_cfg = TaskExtractorConfig.load(request["criteria_file"], request.get("predicates_file"))
+    # Trigger-rooted criteria windows are re-anchored on the prediction time first (label-preserving),
+    # which is what makes MEDS-DEV tasks such as mortality/in_icu/first_24h posable.
+    task_cfg, prepass_notes = load_task_config(request["criteria_file"], request.get("predicates_file"))
     model = ModelSpec.from_dir(request["model_dir"])
     index = pl.read_parquet(request["index_file"])
     if set(index.columns) != {"subject_id", "prediction_time"}:
@@ -94,7 +97,7 @@ def encode(request: dict) -> dict:
                 "dropped": None if requested is None else sorted(requested - set(matched)),
             }
 
-    encoded = encode_task(task_cfg, model, index, options)
+    encoded = encode_task(task_cfg, model, index, options, prepass_notes)
     encoded.write(request["output_dir"])
     payload = encoded.payload
     return {

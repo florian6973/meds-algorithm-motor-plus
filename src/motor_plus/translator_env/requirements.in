@@ -1,6 +1,7 @@
 # The ACES-side translator environment (see motor_plus.translator). Compile with:
-#   uv pip compile requirements.in --override overrides.txt --find-links . --python-version 3.12 \
+#   uv pip compile requirements.in --find-links . --python-version 3.12 \
 #     --python-platform x86_64-unknown-linux-gnu --no-header --no-annotate -o requirements.lock
 # Both McDermottHealthAI packages are private repositories, so they come from the wheels vendored
 # next to this file (PROVENANCE.md); everything else is public PyPI.
-aces-to-motor==0.1.dev6+g0df3ccbd3
+aces-to-motor==0.1.dev7+g1068dda
+aces-relaxations==0.1.dev46+gadf435787

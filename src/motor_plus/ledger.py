@@ -7,6 +7,7 @@ implementation guide:
 
 | step                                   | kind               | direction                      |
 | -------------------------------------- | ------------------ | ------------------------------ |
+| rebase_on_prediction_time (pre-pass)   | label_preserving   | exact                          |
 | require_bounding_events + normalize    | label_preserving   | exact                          |
 | vocabulary restriction                 | model_assumption   | exact / unknown (see below)    |
 | value bounds dropped (label / bound)   | approximation      | weakening / strengthening      |
@@ -37,6 +38,7 @@ QUERY_LANGUAGE = (
 
 _NOTE_RULES: tuple[tuple[str, str, str, str], ...] = (
     # (note prefix, step name, kind, direction)
+    ("rebase_on_prediction_time:", "rebase_on_prediction_time", "label_preserving", "exact"),
     ("vocabulary:", "out_of_vocabulary_predicate", "model_assumption", "unknown"),
     ("conditional independence:", "label_only", "model_assumption", "unknown"),
     ("TTE stationarity:", "tte_stationarity", "model_assumption", "unknown"),
@@ -78,7 +80,15 @@ def _vocabulary_step(restriction: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def build(encode_result: dict[str, Any]) -> RelaxationLedger:
+    # The prediction-time rebase rewrites the raw criteria before normalization, so its steps lead.
+    notes = list(encode_result.get("notes") or [])
+    rebase_notes = [note for note in notes if note.startswith("rebase_on_prediction_time:")]
+    encode_result = {**encode_result, "notes": [note for note in notes if note not in rebase_notes]}
     steps: list[dict[str, Any]] = [
+        {"name": "rebase_on_prediction_time", "kind": "label_preserving", "direction": "exact", "detail": note}
+        for note in rebase_notes
+    ]
+    steps += [
         {
             "name": "normalize",
             "kind": "label_preserving",

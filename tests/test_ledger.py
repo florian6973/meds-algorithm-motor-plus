@@ -72,3 +72,12 @@ def test_dropped_value_bounds_are_a_directed_approximation():
     assert steps["drop_value_constraints_bound"]["direction"] == "strengthening"
     assert "drop_value_constraints_criteria" not in steps
     assert not built.exact
+
+
+def test_the_prediction_time_rebase_is_a_leading_exact_step():
+    """MEDS-DEV's trigger-rooted gap windows are rebased before normalization, preserving every label."""
+    note = "rebase_on_prediction_time: gap: (trigger, trigger + 2 days] -> (input.end, input.end + 1 day] (label-preserving)"
+    built = ledger.build({**EXACT_SINGLE_CODE, "notes": [note, *EXACT_SINGLE_CODE["notes"]]})
+    assert built.steps[0] == {"name": "rebase_on_prediction_time", "kind": "label_preserving", "direction": "exact", "detail": note}
+    assert built.steps[1]["name"] == "normalize"
+    assert built.exact
