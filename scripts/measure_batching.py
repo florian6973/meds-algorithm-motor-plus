@@ -2,11 +2,11 @@
 
 For each subject: event count, the labels femr generates (`convert_subject`, the first pass of
 `convert_dataset`), the exact-windowing windows those labels need (`map_preliminary_batch_stats`'s
-rule), and wall times of that first pass and of the whole `convert_dataset` on that subject alone.
+rule, or 1 with exact windowing off), and wall times of that first pass and of the whole `convert_dataset` on that subject alone.
 Optionally times the held-out scoring batch build (LabeledSubjectTask, one label per index row).
 
     python scripts/measure_batching.py --data-dir <preprocess artifact> --motor-model <pretrain>/motor_model \
-        --split train --first 2 [--index <labels dir or parquet> --score-split held_out]
+        --split train --first 2 [--exact-windowing] [--index <labels dir or parquet> --score-split held_out]
 """
 
 from __future__ import annotations
@@ -53,13 +53,16 @@ def main() -> None:
     parser.add_argument("--num-proc", type=int, default=16)
     parser.add_argument("--index", type=Path, help="label index (parquet file or dir) for the scoring build")
     parser.add_argument("--score-split", default="held_out")
+    parser.add_argument("--exact-windowing", action="store_true", help="femr_runner's patch (motor+ default: off)")
+    parser.add_argument("--skip-per-subject", action="store_true", help="only time the --first N subjects together")
     args = parser.parse_args()
 
     femr_runner.setup_multiprocessing()
+    femr_runner.set_exact_windowing(args.exact_windowing)  # before the database's pool forks
     ontology = femr_runner.load_ontology(args.data_dir / femr_runner.ONTOLOGY_FILE)
     tokenizer = femr_runner.load_tokenizer(args.motor_model, ontology)
     motor_task = femr_runner.load_motor_task(args.motor_model / femr_runner.MOTOR_TASK_FILE)
-    assert motor_task.needs_exact(), "exact-windowing patch lost"
+    assert motor_task.needs_exact() == args.exact_windowing
     processor = femr_runner.femr.models.processor.FEMRBatchProcessor(tokenizer, motor_task)
     splits = pl.read_parquet(args.data_dir / femr_runner.SUBJECT_SPLITS_FILE)
     max_length = args.tokens_per_batch // args.min_subjects_per_batch
@@ -71,7 +74,7 @@ def main() -> None:
         available = set(db)
         all_ids = sorted(femr_runner.split_subject_ids(splits, args.split, available))
         split_events = sum(len(db[i].events) for i in all_ids)
-        for subject_id in all_ids[: args.first]:
+        for subject_id in [] if args.skip_per_subject else all_ids[: args.first]:
             subject = db[subject_id]
             start = time.monotonic()
             data = processor.convert_subject(subject, actually_add=False)
@@ -84,7 +87,7 @@ def main() -> None:
                     "events": len(subject.events),
                     "tokens": int(len(data["transformer"]["ages"])) if "ages" in data["transformer"] else None,
                     "labels": int(len(labels)),
-                    "windows": exact_windows(labels, max_length),
+                    "windows": exact_windows(labels, max_length) if args.exact_windowing else int(len(labels) > 0),
                     "first_pass_s": round(first_pass_s, 2),
                     "convert_dataset_s": round(convert_s, 2),
                     "batches": batches,
@@ -92,9 +95,9 @@ def main() -> None:
             )
             print(json.dumps(rows[-1]), flush=True)
         together = None
-        if args.first > 1:
+        if args.first > 1 or args.skip_per_subject:
             batches, convert_s = timed_convert(processor, db.filter(all_ids[: args.first]), **sizes)
-            together = {"subjects": args.first, "batches": batches, "convert_dataset_s": round(convert_s, 2)}
+            together = {"subjects": len(all_ids[: args.first]), "batches": batches, "convert_dataset_s": round(convert_s, 2)}
             print(json.dumps({"together": together}), flush=True)
 
         scoring = None
@@ -112,7 +115,7 @@ def main() -> None:
             }
             print(json.dumps({"scoring": scoring}), flush=True)
 
-    print(json.dumps({"split": args.split, "split_subjects": len(all_ids), "split_events": split_events}), flush=True)
+    print(json.dumps({"split": args.split, "split_subjects": len(all_ids), "split_events": split_events, "exact_windowing": args.exact_windowing}), flush=True)
 
 
 if __name__ == "__main__":

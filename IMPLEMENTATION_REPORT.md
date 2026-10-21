@@ -4,9 +4,53 @@ MOTOR+ is MOTOR used **zero-shot**: one pre-trained MOTOR backbone answers an ar
 ACES task from its *pre-training* time-to-event head, through aces-to-motor's reduction, with no
 task-specific training. The backbone is gkondas/femr_runner's MOTOR: same scripts, same configuration.
 
-Status: the local, CI and MEDS-DEV gates pass. The MIMIC-IV demo gate was approved and run, and did
-**not complete**: it stalls in femr's batch building on this CPU-only host (see "MIMIC-IV demo"). The
-full-data run has not been started.
+**One deliberate deviation from femr_runner HEAD: exact windowing is disabled by default** (next
+section). Everything else is femr_runner's configuration.
+
+Status: the local, CI and MEDS-DEV gates pass, and the MIMIC-IV demo gate passes (see "MIMIC-IV
+demo"). The full-data run has not been started.
+
+## Deviation from femr_runner HEAD: exact windowing disabled
+
+Decided by the operator on 2026-10-21 ("option 2"). Setting: `pretrain.exact_windowing`, default
+`false`.
+
+- **What femr_runner HEAD does.** `scripts/train.py` patches `MOTORTask.needs_exact` to return `True`
+  at import time (c414fee, e4969e6). femr 0.2.4's batch building then takes its *exact* branch
+  (`processor.py`, `map_preliminary_batch_stats`): the whole timeline is tiled into 256-event windows,
+  and once past the first window the window slides by one label, so a subject yields about one window
+  per MOTOR label.
+- **What motor+ does instead.** It leaves `needs_exact` at femr's default (`False`) for pretraining:
+  femr's non-exact branch, **one window per subject, anchored at the end of the timeline** (the last
+  256 events). All other settings are femr_runner's. Scoring is unchanged: `LabeledSubjectTask` is exact
+  in femr itself, so every requested prediction time gets its own window. Training and scoring
+  windowing therefore differ by design, exactly as in the checkpoint gkondas evaluated (below).
+- **Why.**
+  1. *Cost.* Each exact window re-featurizes the subject's whole timeline (`BatchCreator.add_subject`
+     featurizes everything, then slices), so batch building costs ≈ 4.3e-6 s × windows × events per
+     subject, quadratic in history length (measured with `scripts/measure_batching.py`, "MIMIC-IV
+     demo"). One 55,567-event demo subject alone took 217 s; the 80-subject demo train split needs
+     ~105 CPU-minutes (femr_runner's own `get_batches` did not finish in 45 minutes); full MIMIC-IV
+     extrapolates to ~10^3–10^4 CPU-hours. With the patch off, the same 80-subject batching takes
+     **8.5 s**.
+  2. *The evaluated checkpoint predates the patch.* femr_runner's history: the 256-event context came
+     in 163c274 (07-15); that run overfit fast (`NOTES_overfitting.md`, first line: "cut seq length 8192
+     → 256, model started overfitting fast"); the exact-windowing patch (c414fee / e4969e6, 07-19
+     21:21–21:38) was added as the fix. The checkpoint gkondas evaluated afterwards,
+     `tmp_trainer_256_first/checkpoint-18000` (`conf/eval.yaml`, 771d1f6, 07-20 12:19), is the pre-patch
+     run, and no later commit shows an exact-windowing run completing.
+- **What is lost.** Most of each long history during pretraining. femr_runner's own note
+  (`NOTES_overfitting.md`): at `max_length=256` about **2.6%** of a 10,000-event history is retained per
+  subject per epoch, and because the window is end-anchored the discarded history never appears in a
+  later epoch. This is the data-volume loss (and the overfitting) the patch was meant to fix; expect it
+  to be present in motor+ pretraining as it is in the evaluated checkpoint.
+- **How to re-enable it.** Pass `pretrain.exact_windowing=true` to the `pretrain` command (it is an
+  ordinary `key=value` command argument). `femr_runner.set_exact_windowing` is
+  applied before the database's worker pool forks; `tests/test_exact_windowing.py` runs the real
+  `pretrain` with it on and off. Budget the batch-building cost above.
+- **Where it is recorded.** `pretrain.exact_windowing` is in the pretrained artifact's settings and
+  config digest, in `pretrained.json` (`exact_windowing`), and, while it differs from femr_runner, under
+  `settings_differing_from_femr_runner` as `{"value": false, "femr_runner": true}`.
 
 ## Source
 
@@ -49,7 +93,7 @@ only systematic change is that femr_runner's hardcoded cluster paths (`/users/gb
 |---|---|---|---|
 | `scripts/meds_reader_convert.sh`: `meds_reader_convert SRC DST --num_threads 16` | ported | `femr_runner.convert_meds_to_reader`, `PreprocessConfig.convert_num_threads=16` | `SRC` is `external_meds_dir`; `DST` is the patients artifact's `db/`. The SLURM header is replaced by the repository's own SLURM interface. |
 | `scripts/flat_ont.py`: empty `femr.ontology.Ontology` built via `__new__` | ported | `femr_runner.build_flat_ontology` | Written into the patients artifact instead of `ont/ontology_flat.pkl`. |
-| `train.py`: import-time `MOTORTask.needs_exact = lambda self: True` | ported | top of `femr_runner.py`; `assert motor_task.needs_exact()` in `Pretrain._train` | Applied on import of `motor_plus.femr_runner`, before any `SubjectDatabase` is opened. |
+| `train.py`: import-time `MOTORTask.needs_exact = lambda self: True` (exact windowing) | adapted, **disabled by default** | `femr_runner.set_exact_windowing`; `pretrain.exact_windowing` (default `false`); `assert motor_task.needs_exact() == settings.exact_windowing` in `Pretrain._train`; `tests/test_exact_windowing.py` | Operator decision of 2026-10-21; see "Deviation from femr_runner HEAD: exact windowing disabled". When enabled, applied in `Pretrain._train` before the `SubjectDatabase` (and its forked pool) is opened. |
 | `train.py`: `setup_multiprocessing` (meds_reader fork context) | ported | `femr_runner.setup_multiprocessing` | Called before database work in `pretrain` and `predict`. |
 | `train.py`: `load_data` (`SubjectDatabase(num_threads=16)`, split ids intersected with the db) | ported | `femr_runner.open_database`, `split_subject_ids`, `PretrainConfig.db_num_threads=16` | Splits come from the MEDS dataset's `metadata/subject_splits.parquet`, copied into the patients artifact, instead of `motor_model/subject_splits.parquet`. Same `train`/`tuning` strings. |
 | `train.py`: `get_tokenizer` (`HierarchicalTokenizer.train`, vocab 12000, min_fraction 1e-30, TRAIN only) | ported | `femr_runner.train_tokenizer`; `pretrain.vocab_size`, `pretrain.tokenizer_min_fraction` | Saved to the pretrained artifact's `motor_model/` (femr_runner's layout). |
@@ -168,6 +212,10 @@ and would count it twice.
 4. All of aces-to-motor's relaxations, plus the value-bound weakening it does not note (ledger above).
 5. Two femr_runner changes in training: wandb reporting is omitted, and a `use_cpu` switch is added.
    Trainer resume replaces in-artifact stage caching (source ledger).
+6. **Exact windowing is off by default** (femr's one end-anchored window per subject in pretraining);
+   see "Deviation from femr_runner HEAD".
+7. **femr 0.2.4 tokenizer reducer fix** (age statistics merged by key union); a bug fix with no effect
+   at full scale (see "MIMIC-IV demo").
 
 ## Verification
 
@@ -182,26 +230,28 @@ and would count it twice.
   `metadata.json` (the task head), and both ledgers are `exact: true`.
 - **Example generator:** `tests/fixtures.build_zero_shot_dataset`. Signal and noise days are disjoint,
   so the noise rate is identical in both groups.
-- **Positive-control result:** AUROC **1.00** (femr_runner's training path, with test-size overrides
-  of 200 train subjects, hidden 64, lr 1e-3, 10 epochs; 80 held-out in the measured run, 160 in the
-  test).
+- **Positive-control result:** AUROC **1.00** on 160 held-out (femr_runner's training path, exact
+  windowing off, with test-size overrides of 200 train subjects, hidden 64, lr 1e-3, 10 epochs). It was
+  also 1.00 with exact windowing on, before the 2026-10-21 decision.
 - **Negative-control result:** with no labels, there is nothing to shuffle; the zero-shot analogue is
-  the unpredictable `noise` task on the same backbone. AUROC **0.57** in the measured run; the test
-  asserts |AUROC − 0.5| ≤ 0.2.
+  the unpredictable `noise` task on the same backbone. AUROC **0.578** (0.57 with exact windowing on);
+  the test asserts |AUROC − 0.5| ≤ 0.2.
 
 | Suite/run | Exact command | Pass/skip counts | Coverage/result |
 |---|---|---|---|
-| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **20 passed, 2 skipped**, 423 s (after the template update, which folded the separate schema test into the template's e2e, plus the two femr patch tests). Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within`; the aces-to-motor fork's suite (50 passed) in the translator environment |
+| Local | `uv run pytest -rs` (here: `.venv/bin/python -m pytest -rs`) | **21 passed, 2 skipped**, 76 s (423 s with exact windowing on; the template update folded the separate schema test into the template's e2e; the femr patch and windowing tests were added). Both skips are the opt-in `meds_dev`/`real_data` tiers; zero `model_stub` skips | e2e keys equal the requested held-out index; femr_runner-checkpoint adoption; hazards equal to `p_within`; the aces-to-motor fork's suite (50 passed) in the translator environment |
 | CI (GitHub `ubuntu-latest`, x86_64, CPU, no secrets) | `uv sync --locked --extra test && uv run pytest -rs` | **20 passed, 2 skipped**, 207 s; https://github.com/florian6973/meds-model-motor-plus/actions/runs/39500207841 on `f915096` | Same suite as Local; translator built from the vendored aces-relaxations wheel, the in-repo fork and PyPI |
-| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 21 deselected**, 84 s | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
-| MIMIC-IV demo | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **1 passed, 21 deselected**, 35.5 s on the GB10 GPU env (2 train / 1 tuning pretraining subjects) | Full chain on real data: batching, training, CUDA scoring of all 6 held-out keys, ledger; see "MIMIC-IV demo" |
+| MEDS-DEV | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 22 deselected**, 35 s | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared |
+| MIMIC-IV demo | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **1 passed**, 51 s on the GB10 GPU env (all 80 train / 10 tuning pretraining subjects, exact windowing off) | Full chain on real data: batching, training, CUDA scoring of all 6 held-out keys, ledger; see "MIMIC-IV demo" |
 | Full target dataset (name/revision: not selected) | not run | n/a | n/a |
 
 ### MIMIC-IV demo
 
-Approved by the user. **Execution check at 1–2 subjects, scaling measured: the full chain passes on
-real data; the earlier stalls were a femr reducer bug at small subject counts plus quadratic batch
-building at demo scale.** It validates execution only, not performance.
+Approved by the user. **The gate passes on the whole demo** (all 80 train and 10 tuning subjects,
+femr_runner's sizes except a small architecture, exact windowing off), after an execution check at 2
+subjects that located the earlier stalls: a femr reducer bug at small subject counts (fixed) and
+quadratic exact-windowing batch building at demo scale (now off by default; see "Deviation from
+femr_runner HEAD"). It validates execution only, not performance.
 
 - **Data:** the shared MEDS-DEV MIMIC-IV demo built for this round
   (`/home/fpollet/.claude/jobs/9ec8b24e/tmp/shared/mimic-iv-demo`; MIMIC-IV 3.1:0.1.0, MEDS_transforms
@@ -218,33 +268,41 @@ building at demo scale.** It validates execution only, not performance.
 
   The held-out split has no positives, so AUROC is undefined on this demo regardless.
 
-#### Execution check (pass)
+#### Demo gate (pass)
 
 `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> .venv-gpu/bin/python -m pytest -m real_data -rs`
 on the GB10 GPU environment (`docs/GPU_DGX.md`) with `tests/fixtures.demo_subset_settings`:
-femr_runner's tokenizer (12,000), task head (8,192 tasks requested, 8 bins, final layer 512), 256-event
-window and exact windowing; small architecture (2 layers, hidden 32; 334,814 parameters); pretraining on
-the first **2 train and 1 tuning subjects** (by id; `MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS`) for 5
-steps with one evaluation; `predict` on the full held-out split.
+femr_runner's tokenizer (12,000), task head (8,192 tasks requested, 8 bins, final layer 512) and
+256-event window; exact windowing off; small architecture (2 layers, hidden 32; 3,237,318 parameters
+with the 5,174-task head); all train and tuning subjects; 5 steps with one evaluation; `predict` on the
+full held-out split.
 
-**1 passed in 40 s wall time** (pytest 33.7 s):
+**1 passed in 51 s wall time** (pytest 45 s, peak RSS 3.2 GB):
 
 | Stage | Result |
 |---|---|
-| tokenizer + MOTOR prefit (2 subjects) | 270 MOTOR tasks |
-| train batches | 7 batches from 2 subjects, 3.8 s |
-| tuning batches | 3 batches from 1 subject, 1.9 s |
-| training | 5 steps on CUDA, one evaluation, eval loss 1.522 |
-| scoring batches (LabeledSubjectTask, held_out) | 1 batch from 4 subjects / 6 labels, 0.4 s |
+| tokenizer + MOTOR prefit (80 subjects) | 12,000 vocabulary entries, 5,174 MOTOR tasks |
+| train batches | 2 batches from 80 subjects, 9.4 s |
+| tuning batches | 1 batch from 10 subjects, 1.1 s |
+| training | 5 steps on CUDA (6.2 s), one evaluation, eval loss 0.026 |
+| scoring batches (LabeledSubjectTask, held_out) | 1 batch from 4 subjects / 6 labels, 0.7 s |
 | scoring | on `cuda`; 6/6 rows scored by the model, 0 fallback rows, 0 subjects absent; representation gap median 0.015 d, max 0.073 d |
 | key coverage | 6 requested = 6 written held-out keys (`assert_prediction_keys`) |
+| manifest | `exact_windowing: false`; `settings_differing_from_femr_runner` lists it with the architecture/step caps |
 | ledger | `exact: false`; steps below |
 
-Ledger of the run (decoded quantity `P(MEDS_DEATH before the first ICU_DISCHARGE//MICU, ICU_DISCHARGE//SICU
-or MEDS_DEATH after the prediction time)`; head columns 164, 251, 74): `rebase_on_prediction_time`
-(label-preserving, exact), `normalize` (label-preserving, exact), `restrict_to_vocabulary`, two
-`label_only` (dropped condition branches of the gap window), `tte_stationarity`,
-`unbounded_when_bound_never_occurs`, `shared_occurrence_draws` (all model assumptions, direction unknown).
+Ledger (decoded quantity `P(MEDS_DEATH before the first ICU discharge or MEDS_DEATH after the
+prediction time)`; the predicates resolve to 9 `ICU_DISCHARGE//*` head codes plus `MEDS_DEATH`):
+`rebase_on_prediction_time` (label-preserving, exact), `normalize` (label-preserving, exact),
+`restrict_to_vocabulary`, two `label_only` (dropped condition branches of the gap window),
+`tte_stationarity`, `unbounded_when_bound_never_occurs`, `shared_occurrence_draws` (all model
+assumptions, direction unknown).
+
+#### Execution check at 2 subjects (exact windowing on, before the decision)
+
+With femr_runner's patch still on, the chain passed at 2 train / 1 tuning subjects in 40 s: 7 train
+batches in 3.8 s, 3 tuning batches in 1.9 s, scoring 0.4 s, 270 MOTOR tasks, 6/6 keys scored on CUDA,
+the same ledger.
 
 Why 2 subjects and not 1: with 1 train subject femr 0.2.4's hierarchical tokenizer keeps 1 `code`
 entry (every code is in 100% of subjects, so its entropy weight is 0), the MOTOR prefit finds no
@@ -267,6 +325,18 @@ unaffected. Attempts 3–7 below (15-subject and `num_proc` variants) most likel
 reproduced for those exact settings.
 
 #### Batch-building scaling (measured)
+
+With vs without femr_runner's exact-windowing patch, femr_runner's 80-subject fit (12,000 vocabulary,
+5,174 tasks), `num_proc=16`:
+
+| Scope | Exact windowing ON (femr_runner HEAD) | OFF (motor+ default) |
+|---|---|---|
+| subject 10005817 (33,328 events) | 1,764 windows, 255.8 s | 1 window |
+| 80-subject demo train split | 58,990 windows; ~105 CPU-min, ≥ 26 min wall (estimate); femr_runner's own `get_batches` did not finish in 45 min | 80 windows, 2 batches, **8.5 s** measured (9.4 s inside the gate) |
+| 10-subject tuning split | 4,829 windows, ~6 CPU-min (estimate) | 1 batch, 1.0 s |
+| full MIMIC-IV train | ~6,400 CPU-hours (estimate, below) | linear in subjects: ~0.1 s per subject here |
+
+The rest of this subsection is the exact-windowing (ON) analysis.
 
 `scripts/measure_batching.py` times `convert_dataset` per subject (num_proc 16, as femr_runner). Per
 subject, femr 0.2.4's exact windowing opens about one 256-token window per MOTOR label once the
@@ -319,28 +389,28 @@ creates one label per index row, so held-out batching is sub-second here.
 | 8 | 1 train / 1 tuning, GPU | femr tokenizer degenerate at 1 subject (above), 17 s |
 | 9 | 2 train / 1 tuning, GPU | hung 16 min: reducer bug (above) |
 | 10 | 2 train / 1 tuning, GPU, reducer patched | **passed, 40 s** |
+| 11 | all 80 train / 10 tuning, GPU, exact windowing off | **passed, 51 s** (the gate above) |
 
-Deferred: femr_runner's full sizes on all 80 demo subjects (~1–2 h of batch building here), and any
-full-data run.
+Deferred: femr_runner's full architecture and epoch count on the demo, and any full-data run.
 
 ## Review gates
 
 | Gate | Evidence reviewed | Reviewer/approval | Date or reference |
 |---|---|---|---|
 | Before MIMIC-IV demo | Source fidelity, local/MEDS-DEV results, predicates, demo plan | Approved by the user (run on the shared demo, task `mortality/in_icu/first_24h`) | 2026-10-20 |
-| Before full target dataset | Demo result, target-dataset/task/predicate compatibility, access, full-run resources | Pending: the demo passed as an execution check at 2 subjects; full-size batch building measured at ~1–2 h for the demo | not yet requested |
+| Before full target dataset | Demo result, target-dataset/task/predicate compatibility, access, full-run resources | Pending: the demo gate passed (whole demo, exact windowing off); full-data run not requested | not yet requested |
 
 ## Resource measurements
 
 Behavior-scale fixture (200 train subjects; hidden 64, 2 layers, 10 epochs; all other values as in
-`tests/fixtures.tiny_settings`), CPU, NVIDIA GB10 host (aarch64, 20 cores), from the artifacts' own
-manifests:
+`tests/fixtures.tiny_settings`; exact windowing off), CPU, NVIDIA GB10 host (aarch64, 20 cores), from
+the artifacts' own manifests:
 
 | Environment/command | Wall seconds | Peak tree PSS bytes | Peak tree RSS bytes | GPU bytes |
 |---|---:|---:|---:|---:|
-| preprocess_data | 0.3 | 538,902,528 | 554,799,104 | null (CPU) |
-| pretrain | 298.4 | 670,883,840 | 674,062,336 | null (CPU) |
-| predict (encode + eval.py scoring + decode) | 1.2 | 776,641,536 | 4,239,454,208 | null (CPU) |
+| preprocess_data | 0.5 | 609,572,864 | 664,752,128 | null (CPU) |
+| pretrain | 37.9 (298.4 with exact windowing on) | 645,684,224 | 649,117,696 | null (CPU) |
+| predict (encode + eval.py scoring + decode) | 2.5 | 776,144,896 | 4,277,919,744 | null (CPU) |
 
 `predict`'s RSS counts the 4 forked DataLoader workers (`num_workers=num_proc`, as `eval.py` does)
 once each, which is why PSS is the comparison value.
@@ -372,8 +442,9 @@ once each, which is why PSS is the comparison value.
 
 ## Known limitations
 
-- **The MIMIC-IV demo gate does not complete on this host:** femr 0.2.4's batch building stalls
-  (above). Real-data batching, training, scoring and key coverage are unverified until a GPU / x86_64 run.
+- **Pretraining sees one end-anchored 256-event window per subject** (exact windowing off): most of a
+  long history is never trained on (~2.6% retained for a 10,000-event subject). Re-enabling it costs
+  batch building quadratic in history length.
 - **Trigger-rooted MEDS-DEV tasks rely on the in-repo rebase pre-pass**, which should move to
   aces-relaxations so MOTOR+ and EveryQuery share it.
 - **Value-thresholded labels decode as "any measurement"**, a recorded weakening inherent to a

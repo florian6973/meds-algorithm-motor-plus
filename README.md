@@ -12,6 +12,12 @@ training.
 
 Profile: **`zero_shot_direct`**. MOTOR answers the query directly (hazards); it generates no futures.
 
+**One deviation from femr_runner HEAD: exact windowing is off by default.** Pretraining uses femr's
+own one end-anchored 256-event window per subject instead of femr_runner's `needs_exact` patch, whose
+batch building is quadratic in history length (operator decision, 2026-10-21). Re-enable it with
+`pretrain.exact_windowing=true`. Rationale, cost measurements and what is lost:
+[`IMPLEMENTATION_REPORT.md`](IMPLEMENTATION_REPORT.md#deviation-from-femr_runner-head-exact-windowing-disabled).
+
 **aces-to-motor is an in-repo fork** (`src/motor_plus/aces_to_motor/`, base McDermottHealthAI/aces-to-motor
 @ `0df3ccb`, MIT; `PROVENANCE.md` there lists the local changes). It is maintained here and does not
 track upstream.

@@ -49,12 +49,22 @@ import polars as pl
 
 log = logging.getLogger("motor_plus.femr_runner")
 
-# train.py, verbatim and for the same reason: MOTORTask.needs_exact() is False, so FEMR emits exactly
-# ONE window per subject, anchored at the end of the timeline -- at max_length=256 that discards most of
-# a long patient's history. The exact branch tiles the whole timeline instead. MUST be at import time:
-# SubjectDatabase.__init__ forks its worker pool, and convert_dataset evaluates needs_exact inside
-# db.map() in those children. Patch after the fork and the workers never see it.
-femr.models.tasks.MOTORTask.needs_exact = lambda self: True
+# femr_runner's train.py patches `MOTORTask.needs_exact` to True at import time (exact windowing: the
+# whole timeline is tiled into 256-event windows, one per label once past the first window). motor+
+# makes it the `pretrain.exact_windowing` setting, default OFF: femr's own non-exact branch, ONE window
+# per subject anchored at the end of the timeline (IMPLEMENTATION_REPORT.md, "Deviation from
+# femr_runner HEAD"). Scoring is unaffected: LabeledSubjectTask is exact in femr itself.
+_MOTOR_NEEDS_EXACT = femr.models.tasks.MOTORTask.needs_exact
+
+
+def set_exact_windowing(enabled: bool) -> None:
+    """Switch femr_runner's exact-windowing patch on or off for MOTOR pretraining batches.
+
+    Call before opening the database: SubjectDatabase.__init__ forks its worker pool, and
+    convert_dataset evaluates needs_exact inside db.map() in those children, so a pool forked before
+    the switch keeps the old value (why femr_runner patches at import time).
+    """
+    femr.models.tasks.MOTORTask.needs_exact = (lambda self: True) if enabled else _MOTOR_NEEDS_EXACT
 
 # femr 0.2.4's tokenizer reducer merges per-shard age statistics over the FIRST operand's keys only.
 # A meds_reader shard holding none of a filtered subset's subjects returns empty age_stats; when it is

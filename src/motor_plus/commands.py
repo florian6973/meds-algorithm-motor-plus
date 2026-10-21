@@ -235,6 +235,8 @@ class Pretrain(Command):
     @staticmethod
     def _train(staging: Path, *, data_dir: Path, destination: Path, settings) -> dict[str, Any]:
         femr_runner.setup_multiprocessing()
+        # Before the database opens: its worker pool forks with the windowing in force at that moment.
+        femr_runner.set_exact_windowing(settings.exact_windowing)
         ontology = femr_runner.load_ontology(data_dir / femr_runner.ONTOLOGY_FILE)
         splits = _read_splits(data_dir)
         motor_model = staging / femr_runner.MOTOR_MODEL_SUBDIR
@@ -262,7 +264,7 @@ class Pretrain(Command):
                 final_layer_size=settings.final_layer_size, min_fraction=settings.task_min_fraction,
                 destination=motor_model / femr_runner.MOTOR_TASK_FILE,
             )
-            assert motor_task.needs_exact(), "exact-windowing patch lost"
+            assert motor_task.needs_exact() == settings.exact_windowing, "exact-windowing setting not in force"
             processor = femr_runner.femr.models.processor.FEMRBatchProcessor(tokenizer, motor_task)
             train_batches, val_batches = femr_runner.build_batches(
                 processor, train_db, val_db, tokens_per_batch=settings.tokens_per_batch,
@@ -287,6 +289,7 @@ class Pretrain(Command):
             "train_batches": len(train_batches),
             "tuning_batches": len(val_batches),
             "window_length": settings.tokens_per_batch // settings.min_subjects_per_batch,
+            "exact_windowing": settings.exact_windowing,
             **training,
         }
 

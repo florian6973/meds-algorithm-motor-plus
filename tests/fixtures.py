@@ -261,24 +261,23 @@ def demo_settings() -> dict[str, object]:
 
 
 def demo_subset_settings() -> dict[str, object]:
-    """The MIMIC-IV demo gate's default: femr_runner's sizes and code paths on a 2-subject pretraining set.
+    """The MIMIC-IV demo gate's default: femr_runner's sizes and code paths on the whole demo.
 
-    The demo gate checks execution on real data -- conversion; tokenizer, MOTOR prefit and exact
-    windowing on dense MIMIC; batching; training with one evaluation; LabeledSubjectTask scoring of the
-    full held-out split; the aces-to-motor round trip; key coverage -- not performance. femr_runner's
-    tokenizer (12,000), task head (8,192 tasks, 8 bins, final layer 512) and 256-event window are kept,
-    with a small architecture. Pretraining uses the first 2 train and 1 tuning subjects (by id) for 5
-    steps: 1 train subject is degenerate in femr 0.2.4 (every code is in 100% of subjects, so the
-    hierarchical tokenizer keeps 1 code and the MOTOR prefit has no samples). Batch building is
-    quadratic per subject (one window per label, each re-featurizing the whole timeline), so the 80
-    train subjects take ~1-2 h on this host [measured, IMPLEMENTATION_REPORT.md "MIMIC-IV demo"].
+    The demo gate checks execution on real data -- conversion; tokenizer and MOTOR prefit on dense
+    MIMIC; batching; training with one evaluation; LabeledSubjectTask scoring of the full held-out split;
+    the aces-to-motor round trip; key coverage -- not performance. femr_runner's tokenizer (12,000), task
+    head (8,192 tasks, 8 bins, final layer 512) and 256-event window are kept, with a small architecture,
+    on all train and tuning subjects for 5 steps. Exact windowing is off (motor+'s default): batch
+    building takes ~10 s here, vs ~105 CPU-min with it on [measured, IMPLEMENTATION_REPORT.md].
+    MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS cap the pretraining subjects (0 = all). One train subject is
+    degenerate in femr 0.2.4 (the hierarchical tokenizer keeps 1 code); use at least 2.
     """
     settings = dict(demo_settings())
     settings.update(
         {
-            # MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS override the caps (the 1-2 subject execution check).
-            "pretrain.max_train_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TRAIN_SUBJECTS", 2)),
-            "pretrain.max_tuning_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TUNING_SUBJECTS", 1)),
+            # 0 = every subject; MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS cap them (the 2-subject execution check).
+            "pretrain.max_train_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TRAIN_SUBJECTS", 0)),
+            "pretrain.max_tuning_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TUNING_SUBJECTS", 0)),
             "pretrain.max_steps": 5,
             "pretrain.eval_steps": 5,
             "pretrain.save_steps": 5,

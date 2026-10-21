@@ -13,7 +13,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
-from typing import Any
+from typing import Any, ClassVar
 
 STANDARD_ARGUMENTS = frozenset(
     {
@@ -76,13 +76,17 @@ class _Section:
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    # femr_runner's value where motor+'s default deliberately differs from it.
+    FEMR_RUNNER_VALUES: ClassVar[dict[str, Any]] = {}
+
     def overrides(self) -> dict[str, dict[str, Any]]:
         """Settings that differ from femr_runner's value, so a deviation is visible in the manifest."""
         out = {}
         for field in fields(self):
             current = getattr(self, field.name)
-            if current != field.default:
-                out[field.name] = {"value": current, "femr_runner": field.default}
+            femr_runner = self.FEMR_RUNNER_VALUES.get(field.name, field.default)
+            if current != femr_runner:
+                out[field.name] = {"value": current, "femr_runner": femr_runner}
         return out
 
 
@@ -104,6 +108,7 @@ class PretrainConfig(_Section):
     """
 
     PREFIX = "pretrain"
+    FEMR_RUNNER_VALUES = {"exact_windowing": True}
 
     # get_tokenizer
     vocab_size: int = 12000
@@ -117,6 +122,10 @@ class PretrainConfig(_Section):
     tokens_per_batch: int = 16384
     min_subjects_per_batch: int = 64
     num_proc: int = 16
+    # femr_runner HEAD patches MOTORTask.needs_exact to True (exact windowing). motor+ default: OFF, femr's
+    # one end-anchored window per subject -- the operator's decision of 2026-10-21; see
+    # IMPLEMENTATION_REPORT.md "Deviation from femr_runner HEAD: exact windowing disabled".
+    exact_windowing: bool = False
     # load_data: meds_reader.SubjectDatabase(..., num_threads=16)
     db_num_threads: int = 16
     # build_model
