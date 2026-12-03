@@ -9,7 +9,7 @@ task-specific training. The backbone is gkondas/femr_runner's MOTOR: same script
 
 Status: ported from the old minimal MEDS model contract (florian6973/MEDS_model_template @ `d349471`,
 vendored `meds_model_contract`) to the MEDS algorithm template @ `560c1a8` (v0.4.0a4-2) and
-`meds-algorithm==0.4.0a7`, on branch `meds-algorithm-port`. @@STATUS_LOCAL@@ The MEDS-DEV and MIMIC-IV
+`meds-algorithm==0.4.0a7`, on branch `meds-algorithm-port`. On the ported code the local suite passes (24 passed, 3 skipped, the inherited conformance suite included), as do the release-metadata and distribution checks. The MEDS-DEV and MIMIC-IV
 demo gates passed before the port (on `838568a`) and have **not** been rerun on the ported code; the
 full-data run has not been started.
 
@@ -188,7 +188,7 @@ changes since `0df3ccb`: (1) it runs on aces-relaxations `adf4357` (installed no
 unchanged from `8639ddd`, which aces-relaxations main dropped; (2) a prediction-time rebase pre-pass
 (`rebase.py`, ported from EveryQuery's translator); (3) no direct `meds` import. Its upstream tests and
 doctests (plus the new rebase/vocabulary tests) are in `tests/aces_to_motor/` and run in the translator
-environment: **@@FORK_COUNT@@**.
+environment: **50 passed**.
 
 | aces-to-motor element | Status | Evidence | Note |
 |---|---|---|---|
@@ -322,21 +322,32 @@ must be its only parquet file.
 - Example generator used or adaptation made: `tests/fixtures.build_zero_shot_dataset` (200 train, 40
   tuning, 160 held-out subjects). Signal and noise days are disjoint, so the noise rate is identical in
   both groups. Both tasks are asked of **one** pre-trained backbone.
-- Positive-control result: AUROC **@@SIGNAL_AUROC@@** on 160 held-out keys (femr_runner's training path,
+- Positive-control result: AUROC **1.000** on 160 held-out keys (femr_runner's training path,
   exact windowing off, test-size overrides: hidden 64, 4 heads, final layer 32, lr 1e-3, 10 epochs);
   the test requires >= 0.90.
 - Shuffled-label negative-control result: with no labels there is nothing to shuffle; the zero-shot
-  analogue is the unpredictable `noise` task on the same backbone: AUROC **@@NOISE_AUROC@@**; the test
+  analogue is the unpredictable `noise` task on the same backbone: AUROC **0.480**; the test
   requires |AUROC − 0.5| <= 0.2.
 
 Shared acceptance suite (`tests/test_conformance.py`, inherited from `meds-algorithm` 0.4.0a7):
-@@CONFORMANCE@@
+every inherited check that applies to `zero_shot_direct` passes. Profile commands match the contract;
+the three configurations (femr_runner defaults, tiny, demo subset) round-trip; the end-to-end run has
+manifests, config digests and resource records for all three steps, predictions for exactly the requested
+held-out keys, no split canary among the fitted codes, both task-conditioned artifacts bound to the task,
+and a valid `relaxations.yaml`; the report and `algorithms/zero_shot_direct/model.yaml` validate; the SLURM
+dry run leaves the checkout untouched. The **label-blind rerun** (every label file stripped to its keys,
+fresh artifacts, same seed) and the **future-blind rerun** (each evaluated subject's events after its
+prediction time rewritten; tolerance 1e-12 relative) both reproduce the original predictions. Before the
+reproducibility fix (row "Reproducibility for a fixed seed") the label-blind rerun failed: 24 of 24 keys
+moved, max |change| 6.27e-4, because femr's MOTOR label subsampling was unseeded, not because of a leak (no
+step reads a label). Skipped: the null-world check (zero-shot profiles need a task; the suite delegates the
+temporal cutoff to the future-blind rerun) and the opt-in `meds_dev` and `real_data` tiers.
 
 | Suite/run | Exact command | Pass/skip counts | Coverage/result |
 |---|---|---|---|
-| Local (ported code, @@LOCAL_HOST@@) | `uv run pytest -rs` | @@LOCAL_COUNTS@@ | @@LOCAL_COVERAGE@@ |
-| Release metadata | `uv run python scripts/check_release.py` | @@RELEASE_RESULT@@ | license, repository URL, no stub profiles, index-installable dependencies |
-| Distribution | `bash scripts/check_distribution.sh` | @@DIST_RESULT@@ | sdist -> wheel, `twine check --strict`, installed-wheel smoke test, translator environment built from the installed wheel, `[orchestration]` extra and `uv pip check` |
+| Local (ported code, WSL2 Ubuntu 24.04, x86_64 AMD Ryzen 5 7640HS, CPU only, 4 BLAS/OpenMP threads) | `uv run pytest -rs` | **24 passed, 3 skipped**, 51 s. Skips: the null-world check (not applicable to zero-shot; covered by the future-blind rerun) and the opt-in `meds_dev` and `real_data` tiers; zero `algorithm_stub` skips | the inherited conformance suite (label-blind and future-blind reruns reproduce the predictions); primary behavior (signal AUROC 1.000, noise 0.480); femr_runner-checkpoint adoption; hazards equal to `p_within`; femr patches and the exact-windowing setting; seeded label subsampling and ordered, seeded database maps (`tests/test_reproducibility.py`); the aces-to-motor fork's suite (50 passed) in the translator environment |
+| Release metadata | `uv run python scripts/check_release.py` | **passed** (`Release metadata and profile completion verified: meds-algorithm-motor-plus 0.1.0`) | license, repository URL, no stub profiles, index-installable dependencies |
+| Distribution | `bash scripts/check_distribution.sh` | **passed**, 36 s with a warm uv cache: sdist and wheel built, `twine check --strict` PASSED for both, the installed-wheel, translator (built from the installed wheel's package data and PyPI into a scratch directory) and `[orchestration]` smoke tests passed, `uv pip check`: all 100 installed packages compatible | sdist -> wheel, `twine check --strict`, installed-wheel smoke test, translator environment built from the installed wheel, `[orchestration]` extra and `uv pip check` |
 | MEDS-DEV (pre-port, `838568a`) | `MOTOR_WHEELHOUSE=<wheelhouse> uv run pytest -m meds_dev -rs` | **1 passed, 22 deselected**, 35 s | `meds-dev-model mode=full dataset_type=full task_criteria_path=...` at MEDS-DEV PR #330 head `19a8aa3`; predictions validated and keys compared. Not rerun on the ported code. |
 | MIMIC-IV demo (pre-port, `838568a`) | `MEDS_DEMO_DIR=<demo> MEDS_DEV_DIR=<PR #330 checkout> uv run pytest -m real_data -rs` | **1 passed**, 51 s on the GB10 GPU env (all 80 train / 10 tuning pretraining subjects, exact windowing off) | Full chain on real data: batching, training, CUDA scoring of all 6 held-out keys, ledger; see "MIMIC-IV demo". Not rerun on the ported code. |
 | Full target dataset (name/revision: not selected) | not run | n/a | n/a |
@@ -405,7 +416,20 @@ architecture and epoch count on the demo, and any full-data run.
 
 ## Resource measurements
 
-@@RESOURCES@@
+Behavior-scale fixture of `tests/test_primary_behavior.py` (200 train / 40 tuning / 160 held-out
+subjects; hidden 64, 2 layers, 4 heads, final layer 32, 10 epochs; exact windowing off), CPU, WSL2 on an
+AMD Ryzen 5 7640HS (4 BLAS/OpenMP threads), from the artifacts' own manifests. The steps run inside the
+pytest process, so the memory figures include the test process (torch, femr and their imports).
+
+| Environment/command | Wall seconds | Peak tree PSS bytes | Peak tree RSS bytes | GPU bytes |
+|---|---:|---:|---:|---:|
+| preprocess_data | 0.6 | 1,052,093,440 | 1,110,761,472 | null (CPU) |
+| pretrain | 15.0 | 1,026,597,888 | 1,034,739,712 | null (CPU) |
+| predict_zero_shot_direct, `signal` (encode + eval.py scoring + decode) | 1.9 | 1,116,061,696 | 6,020,308,992 | null (CPU) |
+| predict_zero_shot_direct, `noise` (same backbone) | 1.7 | 1,127,143,424 | 6,024,298,496 | null (CPU) |
+
+`predict`'s RSS counts the 4 forked DataLoader workers (`num_workers=num_proc`, as `eval.py` does) and the
+4 meds_reader workers once each, which is why PSS is the comparison value.
 
 ## Environment and provenance
 
@@ -422,7 +446,7 @@ architecture and epoch count on the demo, and any full-data run.
 - Cluster checkout commit and job IDs: none.
 - Structured-result branch/PR: none yet.
 - Dependency/platform/hardware summary:
-  - Algorithm environment (local run): @@ENV_SUMMARY@@
+  - Algorithm environment (local run): Python 3.12.3 on WSL2 Ubuntu 24.04 (x86_64, AMD Ryzen 5 7640HS, 12 threads, 29 GB RAM, CPU only; `OMP_NUM_THREADS=MKL_NUM_THREADS=OPENBLAS_NUM_THREADS=4`), femr 0.2.4, meds_reader 0.1.16, meds 0.3.3, torch 2.10.0, torch-hawk 0.0.8, xformers 0.0.35, transformers 4.50.3, datasets 5.0.0, accelerate 1.14.0, numpy 1.26.4, polars 1.42.0, pyarrow 24.0.0, meds-algorithm 0.4.0a7.
   - aarch64 wheels for meds_reader, torch_hawk and xformers come from a locally built wheelhouse
     (`UV_FIND_LINKS`); see `docs/GPU_DGX.md` for the GB10 GPU environment used by the pre-port demo gate.
   - Translator environment: meds 0.4.1, es-aces 0.7.3, numpy 2.5.4, polars 1.44.2, aces-relaxations
