@@ -165,7 +165,10 @@ class MOTORPlus(ZeroShotDirectAlgorithm):
 
             # 2. score: femr_runner eval.py -> hazards.npz
             bundle_index = pl.read_parquet(bundle / "index.parquet")
-            stats = _score(bundle, bundle_index, data_dir=data_dir, pretrained_dir=pretrained_dir, encoded=encoded, settings=settings, device=device)
+            stats = _score(
+                bundle, bundle_index, data_dir=data_dir, pretrained_dir=pretrained_dir, encoded=encoded,
+                settings=settings, device=device, seed=request.execution.seed,
+            )
 
             # 3. decode (translator environment); its raw output stays out of the artifact
             decoded_file = scratch / "decoded.parquet"
@@ -279,22 +282,26 @@ def _train(staging: Path, *, data_dir: Path, settings, seed: int) -> dict[str, A
             raise ValueError(f"pretraining needs train and tuning subjects; got {len(train_ids)} and {len(val_ids)}")
         log.info("pretraining on %d train / %d tuning subjects", len(train_ids), len(val_ids))
         train_db, val_db = db.filter(train_ids), db.filter(val_ids)
-        tokenizer = femr_runner.train_tokenizer(
-            train_db, ontology, vocab_size=settings.vocab_size, min_fraction=settings.tokenizer_min_fraction,
-            destination=motor_model,
-        )
-        motor_task = femr_runner.fit_motor_task(
-            train_db, tokenizer, num_tasks=settings.num_tasks, num_bins=settings.num_bins,
-            final_layer_size=settings.final_layer_size, min_fraction=settings.task_min_fraction,
-            destination=motor_model / femr_runner.MOTOR_TASK_FILE,
-        )
-        assert motor_task.needs_exact() == settings.exact_windowing, "exact-windowing setting not in force"
-        processor = femr_runner.femr.models.processor.FEMRBatchProcessor(tokenizer, motor_task)
-        train_batches, val_batches = femr_runner.build_batches(
-            processor, train_db, val_db, tokens_per_batch=settings.tokens_per_batch,
-            min_subjects_per_batch=settings.min_subjects_per_batch, num_proc=settings.num_proc,
-        )
-        # The request seed initializes the weights and drives the Trainer (femr_runner: Trainer default 42).
+        # The request seed fixes what femr_runner leaves to chance: the database maps' reduction order and
+        # sampling (tokenizer, MOTOR prefit, batch planning) and MOTOR's label subsampling (_femr_runner).
+        with femr_runner.reproducible_maps(seed):
+            tokenizer = femr_runner.train_tokenizer(
+                train_db, ontology, vocab_size=settings.vocab_size, min_fraction=settings.tokenizer_min_fraction,
+                destination=motor_model,
+            )
+            motor_task = femr_runner.fit_motor_task(
+                train_db, tokenizer, num_tasks=settings.num_tasks, num_bins=settings.num_bins,
+                final_layer_size=settings.final_layer_size, min_fraction=settings.task_min_fraction,
+                destination=motor_model / femr_runner.MOTOR_TASK_FILE,
+            )
+            assert motor_task.needs_exact() == settings.exact_windowing, "exact-windowing setting not in force"
+            processor = femr_runner.femr.models.processor.FEMRBatchProcessor(tokenizer, motor_task)
+            train_batches, val_batches = femr_runner.build_batches(
+                processor, train_db, val_db, tokens_per_batch=settings.tokens_per_batch,
+                min_subjects_per_batch=settings.min_subjects_per_batch, num_proc=settings.num_proc, seed=seed,
+            )
+        # It also initializes the weights and drives the Trainer, its sampler included (femr_runner: the
+        # Trainer default 42).
         transformers.set_seed(seed)
         model = femr_runner.build_model(
             tokenizer, motor_task, n_layers=settings.n_layers, hidden_size=settings.hidden_size,
@@ -399,7 +406,7 @@ def _resolve_device(requested: str):
     return torch.device(requested if torch.cuda.is_available() or requested == "cpu" else "cpu")
 
 
-def _score(bundle, bundle_index, *, data_dir, pretrained_dir, encoded, settings, device):
+def _score(bundle, bundle_index, *, data_dir, pretrained_dir, encoded, settings, device, seed):
     from . import _femr_runner as femr_runner
     from . import _hazards
 
@@ -410,7 +417,8 @@ def _score(bundle, bundle_index, *, data_dir, pretrained_dir, encoded, settings,
     motor_task = femr_runner.load_motor_task(motor_model / femr_runner.MOTOR_TASK_FILE)
     model = femr_runner.load_model(pretrained_dir / femr_runner.MODEL_SUBDIR, motor_task, device)
     db = femr_runner.open_database(data_dir / femr_runner.DATABASE_SUBDIR, num_threads=max(1, settings.num_proc))
-    with db:
+    # Batch planning in subject order, whatever order the database's workers finish in.
+    with db, femr_runner.reproducible_maps(seed):
         result = _hazards.compute(
             model=model,
             motor_task=motor_task,
