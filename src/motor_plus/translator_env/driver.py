@@ -1,6 +1,6 @@
 """aces-to-motor, driven from the translator environment.
 
-This file runs under the *translator* interpreter (`motor_plus.translator` provisions it), never in
+This file runs under the *translator* interpreter (`motor_plus._translator` provisions it), never in
 the model environment: it imports aces-to-motor, ACES and `meds 0.4`, none of which the FEMR
 environment may carry. Its only interface is files: a JSON request in, a JSON result and the
 aces-to-motor bundle out.

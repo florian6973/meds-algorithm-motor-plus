@@ -8,7 +8,7 @@ same installed copy of the package, that `predict` uses. The fixture plugin is u
 import subprocess
 from pathlib import Path
 
-from motor_plus import translator
+from motor_plus import _translator as translator
 
 ROOT = Path(__file__).parents[1]
 SUITE = ROOT / "tests" / "aces_to_motor"

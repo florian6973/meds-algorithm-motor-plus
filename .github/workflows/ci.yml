@@ -1,30 +1,16 @@
-name: Model contract
+name: Algorithm contract
 
 on:
   pull_request:
   push:
     branches: [main]
 
-# The full local gate on a stock x86_64 runner (CPU, no secrets):
-# - `uv sync --locked`: the model environment exactly as uv.lock (femr_runner @ 0890ff2's pins);
-#   x86_64 has published wheels for meds_reader, torch_hawk and xformers.
-# - `pytest -rs` runs everything not opt-in: contract and operations tests, the hazards and ledger
-#   unit tests, the CPU end-to-end chain (preprocess_data -> pretrain -> predict) at tiny scale, the
-#   femr_runner-checkpoint adoption test, and the `slow` zero-shot primary-behavior test. The
-#   translator environment is built on the runner from the wheels vendored in
-#   src/motor_plus/translator_env/ plus public PyPI, so the private McDermottHealthAI repositories
-#   are never fetched.
-# - Not run here, by design: `-m meds_dev` (provisions MEDS-DEV and a second model venv; run on
-#   the GB10 host, see IMPLEMENTATION_REPORT.md) and `-m real_data` (MIMIC-IV demo, human-gated).
-#   Both are opt-in markers and report as skips in `-rs`; nothing CUDA-specific is exercised.
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-        with:
-          python-version: "3.12"
-      - run: uv sync --locked --extra test
-      - run: uv run pytest -rs --durations=10
+      - run: uv sync --extra test
+      - run: uv run pytest -rs
+      - run: bash scripts/check_distribution.sh

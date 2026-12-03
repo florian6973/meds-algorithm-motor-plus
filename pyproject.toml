@@ -1,15 +1,23 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "motor-plus"
+name = "meds-algorithm-motor-plus"
 version = "0.1.0"
-description = "MOTOR+ (zero-shot MOTOR via aces-to-motor) implemented against the zero-shot MEDS model contract."
+description = "MOTOR+ (zero-shot MOTOR via aces-to-motor) implemented against the MEDS algorithm contract."
+readme = "README.md"
+authors = [{name = "Florent Pollet", email = "flo1.raymond@gmail.com"}]
+license = "MIT"
+license-files = ["LICENSE*"]
+
+# femr_runner's stack (torch 2.10.0, xformers 0.0.35, meds_reader 0.1.16) is locked for Python 3.12, and the
+# translator environment is built with Python 3.12 too; Hydra 1.3 (meds-evaluation, the orchestration extra)
+# does not run on 3.14. The upper bound keeps the lock and CI on the tested interpreter.
 requires-python = ">=3.12,<3.13"
 # Two environments, on purpose (IMPLEMENTATION_REPORT.md, "Two environments").
 #
-# This is the *model* environment, pinned to gkondas/femr_runner @ 0890ff2's uv.lock -- the version set
+# This is the *algorithm* environment, pinned to gkondas/femr_runner @ 0890ff2's uv.lock -- the version set
 # a MOTOR pre-training run on MIMIC has completed with. Its pyproject explains two of the pins:
 #
 #   torch==2.10.0        xformers 0.0.35 has a CUDA binary built only for torch 2.10.0+cu128; a newer
@@ -22,14 +30,16 @@ requires-python = ">=3.12,<3.13"
 # from femr_runner's dependencies: wandb (experiment logging; the Trainer reports nowhere here),
 # hydra-core (femr_runner's CLI config layer) and ruff (a dev tool).
 #
-# The ACES-side translator, aces-to-motor, requires `meds~=0.4.1`, while femr 0.2.4 and meds_reader
-# 0.1.16 pin `meds==0.3.3`; it runs in its own pinned environment
-# (`src/motor_plus/translator_env/requirements.lock`), provisioned by `motor_plus.translator` with uv.
+# The ACES-side translator, aces-to-motor on aces-relaxations==0.1.0, needs es-aces>=0.7.3 and therefore
+# meds>=0.4, while femr 0.2.4 (every femr release) and meds_reader 0.1.16 pin meds==0.3.3. It runs in its
+# own pinned environment (`src/motor_plus/translator_env/requirements.lock`, all from PyPI), provisioned
+# by `motor_plus._translator` with uv.
 #
 # linux-aarch64 has no published wheels for meds_reader, torch_hawk or xformers; install them from a
-# locally built wheelhouse (`UV_FIND_LINKS`, or `MOTOR_WHEELHOUSE` for the MEDS-DEV gate).
+# locally built wheelhouse (`UV_FIND_LINKS`).
 dependencies = [
   "pyyaml>=6",
+  "meds-algorithm[data]==0.4.0a7",
   "femr==0.2.4",
   "meds==0.3.3",
   "meds-reader==0.1.16",
@@ -57,12 +67,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+orchestration = ["meds-algorithm[orchestration]==0.4.0a7"]
 # meds-evaluation is pinned to the version MEDS-DEV evaluates predictions with.
-test = ["pytest>=8", "meds-evaluation==0.0.3"]
+test = ["meds-algorithm[conformance]==0.4.0a7"]
+
+[project.urls]
+Repository = "https://github.com/florian6973/meds-model-motor-plus"
 
 [project.scripts]
-meds-model = "motor_plus.__main__:main"
-meds-model-add-to-meds-dev = "meds_model_contract.meds_dev:main"
+motor-plus = "motor_plus.__main__:main"
 
 [tool.uv]
 # femr_runner's stack exists for Linux only (meds_reader, torch_hawk, xformers 0.0.35 + torch 2.10.0), so
@@ -75,14 +88,22 @@ environments = [
 ]
 
 [tool.hatch.build.targets.wheel]
-# `src/motor_plus/translator_env/` (the translator lock and the vendored aces-relaxations wheel) is
-# package data, so a non-editable install -- MEDS-DEV's -- can still provision the translator.
-packages = ["src/motor_plus", "src/meds_model_contract"]
+# `src/motor_plus/translator_env/` (the translator lock and driver) and `src/motor_plus/aces_to_motor/` are
+# package data, so an installed wheel -- MEDS-DEV's, or one from PyPI -- can provision the translator.
+packages = ["src/motor_plus"]
+
+# Keep one editable source; copy only portable defaults into the installed wheel.
+[tool.hatch.build.targets.wheel.force-include]
+"configs/runs" = "motor_plus/resources/runs"
+"algorithms" = "motor_plus/resources/algorithms"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/configs/runs", "/algorithms", "/tests", "/scripts", "/docs", "/README.md", "/RELEASING.md", "/CHANGELOG.md", "/LICENSE*", "/pyproject.toml", "/uv.lock"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
   "meds_dev: opt-in end-to-end execution through MEDS-DEV",
   "real_data: opt-in MIMIC-IV demo end-to-end conformance",
-  "slow: integration tests that create isolated environments or run a full model profile",
+  "slow: integration tests that create isolated environments or run a full algorithm profile",
 ]

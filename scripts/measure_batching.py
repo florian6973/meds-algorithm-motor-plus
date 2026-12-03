@@ -18,7 +18,7 @@ from pathlib import Path
 
 import polars as pl
 
-from motor_plus import femr_runner
+from motor_plus import _femr_runner as femr_runner
 
 
 def exact_windows(label_indices, max_length: int) -> int:

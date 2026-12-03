@@ -495,6 +495,103 @@ wheels = [
 ]
 
 [[package]]
+name = "meds-algorithm"
+version = "0.4.0a7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyyaml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/32/7d/81c12e0dd6bb3a13abfc841375e7ce607e95787a10b52f006f697b4fd4c5/meds_algorithm-0.4.0a7.tar.gz", hash = "sha256:51fab108fabcc7cd304471db6e504d29e09f5685a0f93c58284111dea49f6650", size = 200608, upload-time = "2026-11-25T03:25:06.496Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/46/42/c4816562c5f6730ca57752382bd1b16a7508166483382936a99e0a44fbca/meds_algorithm-0.4.0a7-py3-none-any.whl", hash = "sha256:033865a6b0c151de1d0d7554fec45349fbf6da9cbf9ba24b98e9c72a39d631ff", size = 110977, upload-time = "2026-11-25T03:25:05.066Z" },
+]
+
+[package.optional-dependencies]
+conformance = [
+    { name = "meds-evaluation" },
+    { name = "polars" },
+    { name = "pyarrow" },
+    { name = "pytest" },
+]
+data = [
+    { name = "polars" },
+]
+orchestration = [
+    { name = "hydra-core" },
+    { name = "submitit" },
+]
+
+[[package]]
+name = "meds-algorithm-motor-plus"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "accelerate" },
+    { name = "datasets" },
+    { name = "dill" },
+    { name = "femr" },
+    { name = "huggingface-hub" },
+    { name = "meds" },
+    { name = "meds-algorithm", extra = ["data"] },
+    { name = "meds-reader" },
+    { name = "msgpack" },
+    { name = "multiprocess" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "polars" },
+    { name = "pyarrow" },
+    { name = "pyyaml" },
+    { name = "safetensors" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+    { name = "tokenizers" },
+    { name = "torch" },
+    { name = "torch-hawk" },
+    { name = "transformers" },
+    { name = "uv" },
+    { name = "xformers" },
+]
+
+[package.optional-dependencies]
+orchestration = [
+    { name = "meds-algorithm", extra = ["orchestration"] },
+]
+test = [
+    { name = "meds-algorithm", extra = ["conformance"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "accelerate", specifier = "==1.14.0" },
+    { name = "datasets", specifier = "==5.0.0" },
+    { name = "dill", specifier = "==0.4.1" },
+    { name = "femr", specifier = "==0.2.4" },
+    { name = "huggingface-hub", specifier = "==0.36.2" },
+    { name = "meds", specifier = "==0.3.3" },
+    { name = "meds-algorithm", extras = ["conformance"], marker = "extra == 'test'", specifier = "==0.4.0a7" },
+    { name = "meds-algorithm", extras = ["data"], specifier = "==0.4.0a7" },
+    { name = "meds-algorithm", extras = ["orchestration"], marker = "extra == 'orchestration'", specifier = "==0.4.0a7" },
+    { name = "meds-reader", specifier = "==0.1.16" },
+    { name = "msgpack", specifier = "==1.2.1" },
+    { name = "multiprocess", specifier = "==0.70.19" },
+    { name = "numpy", specifier = "==1.26.4" },
+    { name = "pandas", specifier = "==3.0.3" },
+    { name = "polars", specifier = "==1.42.0" },
+    { name = "pyarrow", specifier = "==24.0.0" },
+    { name = "pyyaml", specifier = ">=6" },
+    { name = "safetensors", specifier = "==0.8.0" },
+    { name = "scikit-learn", specifier = "==1.9.0" },
+    { name = "scipy", specifier = "==1.17.1" },
+    { name = "tokenizers", specifier = "==0.21.4" },
+    { name = "torch", specifier = "==2.10.0" },
+    { name = "torch-hawk", specifier = "==0.0.8" },
+    { name = "transformers", specifier = "==4.50.3" },
+    { name = "uv", specifier = ">=0.8" },
+    { name = "xformers", specifier = "==0.0.35" },
+]
+provides-extras = ["orchestration", "test"]
+
+[[package]]
 name = "meds-evaluation"
 version = "0.0.3"
 source = { registry = "https://pypi.org/simple" }
@@ -525,72 +622,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/8e/57/a292df2460620dd03
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f2/1a/2b302442f7af4aac07b0c3fbad0cdd40160788d33a4a0a4782c636e07c57/meds_reader-0.1.16-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:350edb437ca3b2f47c57e2b5241a65d15ca946c07b5f46f0653060642ae2310e", size = 4775647, upload-time = "2025-10-14T18:31:10.777Z" },
 ]
-
-[[package]]
-name = "motor-plus"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "accelerate" },
-    { name = "datasets" },
-    { name = "dill" },
-    { name = "femr" },
-    { name = "huggingface-hub" },
-    { name = "meds" },
-    { name = "meds-reader" },
-    { name = "msgpack" },
-    { name = "multiprocess" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "polars" },
-    { name = "pyarrow" },
-    { name = "pyyaml" },
-    { name = "safetensors" },
-    { name = "scikit-learn" },
-    { name = "scipy" },
-    { name = "tokenizers" },
-    { name = "torch" },
-    { name = "torch-hawk" },
-    { name = "transformers" },
-    { name = "uv" },
-    { name = "xformers" },
-]
-
-[package.optional-dependencies]
-test = [
-    { name = "meds-evaluation" },
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "accelerate", specifier = "==1.14.0" },
-    { name = "datasets", specifier = "==5.0.0" },
-    { name = "dill", specifier = "==0.4.1" },
-    { name = "femr", specifier = "==0.2.4" },
-    { name = "huggingface-hub", specifier = "==0.36.2" },
-    { name = "meds", specifier = "==0.3.3" },
-    { name = "meds-evaluation", marker = "extra == 'test'", specifier = "==0.0.3" },
-    { name = "meds-reader", specifier = "==0.1.16" },
-    { name = "msgpack", specifier = "==1.2.1" },
-    { name = "multiprocess", specifier = "==0.70.19" },
-    { name = "numpy", specifier = "==1.26.4" },
-    { name = "pandas", specifier = "==3.0.3" },
-    { name = "polars", specifier = "==1.42.0" },
-    { name = "pyarrow", specifier = "==24.0.0" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
-    { name = "pyyaml", specifier = ">=6" },
-    { name = "safetensors", specifier = "==0.8.0" },
-    { name = "scikit-learn", specifier = "==1.9.0" },
-    { name = "scipy", specifier = "==1.17.1" },
-    { name = "tokenizers", specifier = "==0.21.4" },
-    { name = "torch", specifier = "==2.10.0" },
-    { name = "torch-hawk", specifier = "==0.0.8" },
-    { name = "transformers", specifier = "==4.50.3" },
-    { name = "uv", specifier = ">=0.8" },
-    { name = "xformers", specifier = "==0.0.35" },
-]
-provides-extras = ["test"]
 
 [[package]]
 name = "mpmath"
@@ -1102,6 +1133,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz", hash = "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81", size = 34031, upload-time = "2024-12-04T17:35:28.174Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl", hash = "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274", size = 11050, upload-time = "2024-12-04T17:35:26.475Z" },
+]
+
+[[package]]
+name = "submitit"
+version = "1.5.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cloudpickle" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/47/86/497018fb3b74e71bef45df82762b176e6b3d159f29941c20d2f141ec4096/submitit-1.5.4.tar.gz", hash = "sha256:7100848bd1cdda79c7196e54ee830793ae75fd7adde0c5bef738d72360a07508", size = 81538, upload-time = "2025-12-17T19:20:03.396Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ea/bb/711e1c2ebd18a21202c972dd5d5c8e09a921f2d3560e3a53d6350c808ab7/submitit-1.5.4-py3-none-any.whl", hash = "sha256:c26f3a7c8d4150eaf70b1da71e2023e9e9936c93e8342ed7db910f29158561c5", size = 76043, upload-time = "2025-12-17T19:20:01.941Z" },
 ]
 
 [[package]]

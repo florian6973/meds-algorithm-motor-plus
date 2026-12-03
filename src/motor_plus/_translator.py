@@ -1,19 +1,21 @@
 """The ACES-side translator environment: aces-to-motor, provisioned and called across a file boundary.
 
-Why a second environment. aces-to-motor requires `meds~=0.4.1` (and, through ACES, numpy 2), while
-FEMR and `meds_reader` both pin `meds==0.3.3` and FEMR's `nptyping` does not import under numpy 2.
-Overriding either side's pins would run one of them against a MEDS version it was never tested on.
-aces-to-motor is designed for exactly this split -- "Inference is owned by the model's own
-environment, not this package" -- so encode and decode run in their own pinned interpreter and
-exchange only files with the model: `index.parquet` and `query.json` out of encode, `hazards.npz`
-into decode.
+Why a second environment. aces-to-motor runs on aces-relaxations and ACES (`es-aces>=0.7.3`), which
+require `meds>=0.4` (and numpy 2), while femr 0.2.4 and `meds_reader` 0.1.16 both pin `meds==0.3.3` and
+femr's `nptyping` does not import under numpy 2; no femr release accepts `meds>=0.4`. A single resolution
+is unsatisfiable, and overriding either side's pins would run one of them against a MEDS version it was
+never tested on. aces-to-motor is designed for exactly this split -- "Inference is owned by the model's
+own environment, not this package" -- so encode and decode run in their own pinned interpreter and
+exchange only files with the model: `index.parquet` and `query.json` out of encode, `hazards.npz` into
+decode.
 
 The environment is built from `translator_env/requirements.lock` (complete, so it installs with
-`--no-deps`), the aces-relaxations wheel vendored next to it (private repository; PROVENANCE.md), and
-the in-repo aces-to-motor fork (`motor_plus/aces_to_motor`, copied into the environment's
-site-packages as the top-level package `aces_to_motor`). It lives in a directory keyed by the digest of
-all of those, so editing the fork rebuilds it. It is created once, under a file lock, and reused;
-`MOTOR_PLUS_TRANSLATOR_ENV` overrides the location.
+`--no-deps`; every entry, including `aces-relaxations==0.1.0`, comes from PyPI) and the in-repo
+aces-to-motor fork (`motor_plus/aces_to_motor`, copied into the environment's site-packages as the
+top-level package `aces_to_motor`). Both ship in the wheel as package data. The environment lives in a
+directory keyed by the digest of the lock, the driver and the fork, so editing any of them rebuilds it.
+It is created once, under a file lock, and reused; `MOTOR_PLUS_TRANSLATOR_ENV` overrides the location.
+Provisioning needs `uv` (a declared dependency) and access to the package index on first use.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ ENV_VARIABLE = "MOTOR_PLUS_TRANSLATOR_ENV"
 READY_MARKER = ".motor_plus_translator_ready"
 
 ACES_TO_MOTOR_BASE = "0df3ccbd353a8e9e87b7a138fa066510a9c0b794"  # in-repo fork; aces_to_motor/PROVENANCE.md
+ACES_RELAXATIONS_VERSION = "0.1.0"  # PyPI; its source equals McDermottHealthAI/aces-relaxations @ adf4357
 ACES_RELAXATIONS_REVISION = "adf435787169047c6e0de662461b4c0d9932608e"
 
 
@@ -45,18 +48,14 @@ class TranslatorError(RuntimeError):
     """The translator failed; the message carries its stderr, which is where the reason is."""
 
 
-def _wheels() -> list[Path]:
-    return sorted(ENV_DIR.glob("*.whl"))
-
-
 def _package_files() -> list[Path]:
     return sorted(p for p in PACKAGE_DIR.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
 
 
 def digest() -> str:
-    """Identity of the translator environment: the lock, the vendored wheels, the driver, and the fork."""
+    """Identity of the translator environment: the lock, the driver, and the fork."""
     h = hashlib.sha256()
-    for path in [LOCK_FILE, DRIVER, *_wheels(), *_package_files()]:
+    for path in [LOCK_FILE, DRIVER, *_package_files()]:
         h.update(str(path.relative_to(Path(__file__).parent)).encode())
         h.update(hashlib.sha256(path.read_bytes()).digest())
     h.update(PYTHON_VERSION.encode())
@@ -73,9 +72,9 @@ def identity() -> dict[str, Any]:
             "base_revision": ACES_TO_MOTOR_BASE,
         },
         "aces_relaxations": {
+            "distribution": f"aces-relaxations=={ACES_RELAXATIONS_VERSION} (PyPI)",
             "repository": "https://github.com/McDermottHealthAI/aces-relaxations",
-            "revision": ACES_RELAXATIONS_REVISION,
-            "vendored_wheel": [path.name for path in _wheels()],
+            "source_revision": ACES_RELAXATIONS_REVISION,
         },
     }
 
@@ -124,7 +123,6 @@ def ensure_environment() -> Path:
                 [
                     uv, "pip", "install", "--quiet", "--no-deps",
                     "--python", str(_python(staging)),
-                    "--find-links", str(ENV_DIR),
                     "-r", str(LOCK_FILE),
                 ],
                 what="install the translator lock",

@@ -10,7 +10,7 @@ This package is aces-to-motor, maintained here as part of MOTOR+. **It does not 
 | Why in-repo | The upstream repository is private, forking it is disabled, and the user has pull access only, so changes cannot be proposed upstream. Vendoring it as source keeps it reviewable, testable and installable without credentials. |
 
 It is imported as the top-level package `aces_to_motor` inside MOTOR+'s **translator environment**
-(`motor_plus.translator` copies this directory into that environment's site-packages). It is never
+(`motor_plus._translator` copies this directory into that environment's site-packages). It is never
 imported in the model environment: aces-to-motor depends on ACES 0.7, which needs `meds>=0.4`, while
 femr 0.2.4 pins `meds==0.3.3`.
 
@@ -22,6 +22,8 @@ femr 0.2.4 pins `meds==0.3.3`.
    `refs/pull/10/head`. `vocabulary.py` (`restrict_to_vocabulary`, `vocabulary_matches`,
    `matching_codes`, `quantized_value_codes`, `MARGINAL_CODE`) and `encode.label_only` are moved here
    unchanged from `8639ddd`, with their doctests; the test fixtures no longer import `relax`.
+   The translator now installs `aces-relaxations==0.1.0` from PyPI, whose source is identical to
+   `adf4357` (`../translator_env/PROVENANCE.md`).
 2. **Prediction-time rebase pre-pass** (`rebase.py`, ported from the EveryQuery translator in
    florian6973/meds-model-everyquery): trigger-rooted criteria windows are re-anchored on the prediction
    time before normalization (label-preserving; recorded first in the relaxation report), so MEDS-DEV

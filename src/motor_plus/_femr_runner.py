@@ -223,10 +223,11 @@ def build_model(tokenizer, motor_task, *, n_layers, hidden_size, intermediate_si
     return femr.models.transformer.FEMRModel(config)
 
 
-def train_model(model, processor, train_batches, val_batches, *, output_dir: Path, settings) -> dict[str, Any]:
+def train_model(model, processor, train_batches, val_batches, *, output_dir: Path, settings, seed: int = 42) -> dict[str, Any]:
     """train_model: HF Trainer with femr_runner's arguments; resumes from a checkpoint in `output_dir`.
 
-    `report_to=[]` replaces femr_runner's wandb run; everything else is its argument list. With
+    `report_to=[]` replaces femr_runner's wandb run; everything else is its argument list, plus `seed`
+    (femr_runner leaves the Trainer's default, 42; here it is the request seed). With
     `load_best_model_at_end`, `model` holds the best weights when this returns.
     """
     import transformers
@@ -253,6 +254,7 @@ def train_model(model, processor, train_batches, val_batches, *, output_dir: Pat
         logging_steps=settings.logging_steps,
         prediction_loss_only=True,
         report_to=[],
+        seed=seed,
         use_cpu=settings.device == "cpu",
     )
     trainer = transformers.Trainer(

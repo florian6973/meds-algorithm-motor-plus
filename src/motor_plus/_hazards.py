@@ -155,7 +155,7 @@ def compute(
     `index` is the bundle's keys-only frame; rows are returned in its order, and association with keys
     downstream is by `subject_id` / `prediction_time`, never by position.
     """
-    from . import femr_runner
+    from . import _femr_runner as femr_runner
 
     task_index = motor_task.task_to_index_map
     missing = [code for code in codes if code not in task_index]
