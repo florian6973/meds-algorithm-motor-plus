@@ -38,6 +38,9 @@ from pathlib import Path
 
 import polars as pl
 
+from motor_plus.config import MOTORPlusConfig
+
+DATASET_NAME = "motor_plus_signal"
 BIRTH_CODE = "MEDS_BIRTH"
 SIGNAL_CODE = "SIGNAL//POS"
 NOISE_CODE = "NOISE//EVENT"
@@ -190,77 +193,87 @@ def build_zero_shot_dataset(
         metadata / "subject_splits.parquet"
     )
     (metadata / "dataset.json").write_text(
-        json.dumps({"dataset_name": "motor_plus_signal", "dataset_version": "1", "meds_version": "0.3.3"})
+        json.dumps({"dataset_name": DATASET_NAME, "dataset_version": "1", "meds_version": "0.3.3"})
     )
     return root
 
 
-def tiny_settings() -> dict[str, object]:
+def tiny_config(**groups) -> MOTORPlusConfig:
     """Explicit test-scale overrides of femr_runner's configuration (its values stay the defaults).
 
     Only sizes shrink: vocabulary, task head, window, architecture, steps. The window is 512 // 8 = 64
-    events in both `pretrain` and `predict` (which enforces parity). `num_proc` stays at 4: femr 0.2.4's
-    `convert_dataset` hands `num_proc // 4` to `datasets`, and anything below 4 becomes
-    `multiprocess.Pool(0)`. CPU throughout, so the suite exercises nothing CUDA-specific.
+    events in both `pretrain` and `predict` (the configuration enforces parity). `num_proc` stays at 4:
+    femr 0.2.4's `convert_dataset` hands `num_proc // 4` to `datasets`, and anything below 4 becomes
+    `multiprocess.Pool(0)` (the configuration refuses it). CPU throughout, so the suite exercises nothing
+    CUDA-specific. `groups` maps a group name to field overrides layered on the tiny values, e.g.
+    `tiny_config(pretrain={"hidden_size": 64})`.
     """
-    return {
-        "preprocess.convert_num_threads": 1,
-        "pretrain.vocab_size": 64,
-        "pretrain.num_tasks": 16,
-        "pretrain.num_bins": 4,
-        "pretrain.final_layer_size": 8,
-        "pretrain.task_min_fraction": 1e-6,
-        "pretrain.tokens_per_batch": 512,
-        "pretrain.min_subjects_per_batch": 8,
-        "pretrain.num_proc": 4,
-        "pretrain.db_num_threads": 1,
-        "pretrain.n_layers": 2,
-        "pretrain.hidden_size": 32,
-        "pretrain.intermediate_size": 64,
-        "pretrain.n_heads": 2,
-        "pretrain.attention_width": 16,
-        "pretrain.num_train_epochs": 1.0,
-        "pretrain.eval_steps": 5,
-        "pretrain.save_steps": 5,
-        "pretrain.logging_steps": 5,
-        "pretrain.early_stopping_patience": 3,
-        "pretrain.dataloader_num_workers": 0,
-        "pretrain.device": "cpu",
-        "predict.tokens_per_batch": 512,
-        "predict.min_subjects_per_batch": 8,
-        "predict.num_proc": 4,
-        "predict.device": "cpu",
+    values = {
+        "preprocess": {"convert_num_threads": 1},
+        "pretrain": {
+            "vocab_size": 64,
+            "num_tasks": 16,
+            "num_bins": 4,
+            "final_layer_size": 8,
+            "task_min_fraction": 1e-6,
+            "tokens_per_batch": 512,
+            "min_subjects_per_batch": 8,
+            "num_proc": 4,
+            "db_num_threads": 1,
+            "n_layers": 2,
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "n_heads": 2,
+            "attention_width": 16,
+            "num_train_epochs": 1.0,
+            "eval_steps": 5,
+            "save_steps": 5,
+            "logging_steps": 5,
+            "early_stopping_patience": 3,
+            "dataloader_num_workers": 0,
+            "device": "cpu",
+        },
+        "predict": {"tokens_per_batch": 512, "min_subjects_per_batch": 8, "num_proc": 4, "device": "cpu"},
     }
+    for group, overrides in groups.items():
+        values[group] = {**values.get(group, {}), **overrides}
+    return MOTORPlusConfig.from_dict(values)
 
 
-def demo_settings() -> dict[str, object]:
+def demo_config() -> MOTORPlusConfig:
     """MEDS-DEV MIMIC-IV demo: femr_runner's batching (16384 / 64, a 256-event window) and tokenizer
-    and task-head sizes, with a small architecture and a step budget, so it stays a smoke test."""
-    settings = dict(tiny_settings())
-    for key in list(settings):
-        if key.startswith(("pretrain.vocab_size", "pretrain.num_tasks", "pretrain.num_bins", "pretrain.final_layer_size", "pretrain.task_min_fraction", "pretrain.tokens_per_batch", "pretrain.min_subjects_per_batch", "predict.tokens_per_batch", "predict.min_subjects_per_batch")):
-            del settings[key]
-    # A smoke-test step budget on CPU (this host's torch is CPU-only): with femr_runner's 8,192-task head,
-    # one evaluation pass over the demo's tuning split took ~410 s [measured], so the tiny fixture's
-    # eval_steps=5 over a full epoch (918 steps) cannot finish. 5% of an epoch (~46 steps), evaluated
-    # and saved every 20 steps, exercises the same code path. Workers stay at femr_runner's 16: at 8,
-    # batch building hung in a forked `datasets` pool for 3.9 h [measured] -- femr 0.2.4 hands
-    # `num_proc // 4` to `datasets`, which forks from a multi-threaded process.
-    settings.update(
+    and task-head sizes, with a small architecture and a step budget, so it stays a smoke test.
+
+    A smoke-test step budget on CPU: with femr_runner's 8,192-task head, one evaluation pass over the
+    demo's tuning split took ~410 s [measured], so the tiny fixture's eval_steps=5 over a full epoch (918
+    steps) cannot finish. Workers stay at femr_runner's 16: at 8, batch building hung in a forked
+    `datasets` pool for 3.9 h [measured] -- femr 0.2.4 hands `num_proc // 4` to `datasets`, which forks
+    from a multi-threaded process.
+    """
+    return MOTORPlusConfig.from_dict(
         {
-            "preprocess.convert_num_threads": 16,
-            "pretrain.num_proc": 16,
-            "pretrain.db_num_threads": 16,
-            "pretrain.num_train_epochs": 0.05,
-            "pretrain.eval_steps": 20,
-            "pretrain.save_steps": 20,
-            "predict.num_proc": 16,
+            "preprocess": {"convert_num_threads": 16},
+            "pretrain": {
+                "num_proc": 16,
+                "db_num_threads": 16,
+                "n_layers": 2,
+                "hidden_size": 32,
+                "intermediate_size": 64,
+                "n_heads": 2,
+                "attention_width": 16,
+                "num_train_epochs": 0.05,
+                "eval_steps": 20,
+                "save_steps": 20,
+                "logging_steps": 5,
+                "dataloader_num_workers": 0,
+                "device": "cpu",
+            },
+            "predict": {"num_proc": 16, "device": "cpu"},
         }
     )
-    return settings
 
 
-def demo_subset_settings() -> dict[str, object]:
+def demo_subset_config() -> MOTORPlusConfig:
     """The MIMIC-IV demo gate's default: femr_runner's sizes and code paths on the whole demo.
 
     The demo gate checks execution on real data -- conversion; tokenizer and MOTOR prefit on dense
@@ -270,22 +283,20 @@ def demo_subset_settings() -> dict[str, object]:
     on all train and tuning subjects for 5 steps. Exact windowing is off (motor+'s default): batch
     building takes ~10 s here, vs ~105 CPU-min with it on [measured, IMPLEMENTATION_REPORT.md].
     MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS cap the pretraining subjects (0 = all). One train subject is
-    degenerate in femr 0.2.4 (the hierarchical tokenizer keeps 1 code); use at least 2.
+    degenerate in femr 0.2.4 (the hierarchical tokenizer keeps 1 code); use at least 2. Devices are
+    femr_runner's (the Trainer's choice; eval.py's cuda), each falling back to CPU without CUDA.
     """
-    settings = dict(demo_settings())
-    settings.update(
+    base = demo_config().to_dict()
+    base["pretrain"].update(
         {
-            # 0 = every subject; MOTOR_PLUS_DEMO_{TRAIN,TUNING}_SUBJECTS cap them (the 2-subject execution check).
-            "pretrain.max_train_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TRAIN_SUBJECTS", 0)),
-            "pretrain.max_tuning_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TUNING_SUBJECTS", 0)),
-            "pretrain.max_steps": 5,
-            "pretrain.eval_steps": 5,
-            "pretrain.save_steps": 5,
-            "pretrain.logging_steps": 1,
-            # femr_runner's devices (the Trainer's choice; eval.py's cuda), each falling back to CPU
-            # without CUDA. On the DGX this runs in the GPU environment (docs/GPU_DGX.md).
-            "pretrain.device": "auto",
-            "predict.device": "cuda",
+            "max_train_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TRAIN_SUBJECTS", 0)),
+            "max_tuning_subjects": int(os.environ.get("MOTOR_PLUS_DEMO_TUNING_SUBJECTS", 0)),
+            "max_steps": 5,
+            "eval_steps": 5,
+            "save_steps": 5,
+            "logging_steps": 1,
+            "device": "auto",
         }
     )
-    return settings
+    base["predict"]["device"] = "cuda"
+    return MOTORPlusConfig.from_dict(base)

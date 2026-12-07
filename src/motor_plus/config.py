@@ -1,114 +1,73 @@
-"""Command settings, parsed from the contract's `key=value` command line.
+"""MOTOR+ settings: one frozen configuration with a group per step.
 
 Every default is gkondas/femr_runner @ 0890ff2's value, cited at the field (`train.py`, `eval.py`,
 `scripts/meds_reader_convert.sh`, `conf/eval.yaml`). femr_runner hardcodes them, or reads them from a
-cluster path; here they are arguments so tests can shrink a run explicitly, but a default is never a
-test value. Names are namespaced by command (`pretrain.n_layers`), and a key namespaced for another
-command is refused rather than silently ignored.
+cluster path; here they are configuration so tests can shrink a run explicitly, but a default is never a
+test value. Supply overrides with ``config_file=<json|yaml>``, e.g. ``{"pretrain": {"n_layers": 2}}``.
+
+The same configuration is recorded in every artifact, and core refuses a pretrained artifact whose
+configuration differs from the one ``predict_zero_shot_direct`` runs with, so training and scoring settings
+(the window, in particular) cannot drift apart silently.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import Any, ClassVar
 
-STANDARD_ARGUMENTS = frozenset(
-    {
-        "external_meds_dir",
-        "external_labels_dir",
-        "external_predicates_file",
-        "external_task_criteria_file",
-        "task_name",
-        "input_data_dir",
-        "input_pretrained_model_dir",
-        "output_data_dir",
-        "output_pretrained_model_dir",
-        "output_predictions_dir",
-        "splits",
-        "do_overwrite",
-    }
-)
+from meds_algorithm import AlgorithmConfig
+from meds_algorithm.serialization import Serializable
 
-_TYPES = {"bool": bool, "int": int, "float": float, "str": str}
+# femr 0.2.4's `FEMRBatchProcessor.convert_dataset` hands `num_proc // 4` to `datasets`, so a smaller value
+# becomes `multiprocess.Pool(0)` and fails. Fixed on femr main (264eb13), in no release.
+MIN_NUM_PROC = 4
+_DEVICES = ("auto", "cpu", "cuda")
 
 
-def _coerce(value: Any, kind: type) -> Any:
-    if kind is bool:
-        if isinstance(value, bool):
-            return value
-        text = str(value).strip().lower()
-        if text in {"true", "1", "yes"}:
-            return True
-        if text in {"false", "0", "no"}:
-            return False
-        raise ValueError(f"expected a boolean, got {value!r}")
-    if kind is int:
-        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
-            raise ValueError(f"expected an integer, got {value!r}")
-        return int(value)
-    return kind(value)
-
-
-@dataclass(frozen=True)
-class _Section:
-    PREFIX = ""
-
-    @classmethod
-    def from_arguments(cls, arguments: Mapping[str, Any]):
-        prefix = f"{cls.PREFIX}."
-        kinds = {field.name: _TYPES[str(field.type)] for field in fields(cls)}
-        values = {}
-        for key, value in arguments.items():
-            if not key.startswith(prefix):
-                continue
-            name = key[len(prefix) :]
-            if name not in kinds:
-                raise ValueError(f"Unknown argument {key!r}")
-            try:
-                values[name] = _coerce(value, kinds[name])
-            except ValueError as error:
-                raise ValueError(f"{key}: {error}") from error
-        return cls(**values)
-
-    def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
+class _Group(Serializable):
     # femr_runner's value where motor+'s default deliberately differs from it.
     FEMR_RUNNER_VALUES: ClassVar[dict[str, Any]] = {}
 
-    def overrides(self) -> dict[str, dict[str, Any]]:
-        """Settings that differ from femr_runner's value, so a deviation is visible in the manifest."""
+    def differing_from_femr_runner(self) -> dict[str, dict[str, Any]]:
+        """Settings that differ from femr_runner's value, so a deviation is visible in the artifact."""
         out = {}
-        for field in fields(self):
-            current = getattr(self, field.name)
-            femr_runner = self.FEMR_RUNNER_VALUES.get(field.name, field.default)
-            if current != femr_runner:
-                out[field.name] = {"value": current, "femr_runner": femr_runner}
+        for item in fields(self):
+            current = getattr(self, item.name)
+            reference = self.FEMR_RUNNER_VALUES.get(item.name, item.default)
+            if current != reference:
+                out[item.name] = {
+                    "value": str(current) if isinstance(current, Path) else current,
+                    "femr_runner": reference,
+                }
         return out
 
 
-@dataclass(frozen=True)
-class PreprocessConfig(_Section):
-    """`scripts/meds_reader_convert.sh` and `scripts/flat_ont.py`."""
+def _positive(group: Serializable, *names: str) -> None:
+    for name in names:
+        if getattr(group, name) <= 0:
+            raise ValueError(f"{type(group).__name__}.{name} must be positive")
 
-    PREFIX = "preprocess"
+
+@dataclass(frozen=True)
+class PreprocessSettings(_Group):
+    """`scripts/meds_reader_convert.sh` and `scripts/flat_ont.py`."""
 
     convert_num_threads: int = 16  # meds_reader_convert.sh: --num_threads 16
 
+    def validate(self) -> None:
+        _positive(self, "convert_num_threads")
+
 
 @dataclass(frozen=True)
-class PretrainConfig(_Section):
+class PretrainSettings(_Group):
     """`scripts/train.py`: tokenizer, MOTOR prefit, batches, model and HF Trainer, all as femr_runner.
 
     `adopt_motor_model_dir` / `adopt_checkpoint_dir` publish a checkpoint femr_runner itself trained
     (its `motor_model/` and a `tmp_trainer/<run>[/checkpoint-*]` directory) instead of training.
     """
 
-    PREFIX = "pretrain"
-    FEMR_RUNNER_VALUES = {"exact_windowing": True}
+    FEMR_RUNNER_VALUES: ClassVar[dict[str, Any]] = {"exact_windowing": True}
 
     # get_tokenizer
     vocab_size: int = 12000
@@ -150,16 +109,44 @@ class PretrainConfig(_Section):
     max_steps: int = -1
     # Not in femr_runner, which lets the Trainer pick the device: `auto` keeps that behaviour.
     device: str = "auto"
-    adopt_motor_model_dir: str = ""
-    adopt_checkpoint_dir: str = ""
+    adopt_motor_model_dir: Path | None = None
+    adopt_checkpoint_dir: Path | None = None
+
+    @property
+    def window_length(self) -> int:
+        return self.tokens_per_batch // self.min_subjects_per_batch
+
+    @property
+    def adopting(self) -> bool:
+        return self.adopt_motor_model_dir is not None
+
+    def validate(self) -> None:
+        _positive(
+            self, "vocab_size", "num_tasks", "num_bins", "final_layer_size", "tokens_per_batch",
+            "min_subjects_per_batch", "db_num_threads", "n_layers", "hidden_size", "intermediate_size",
+            "n_heads", "attention_width", "learning_rate", "num_train_epochs", "eval_steps", "save_steps",
+            "logging_steps", "early_stopping_patience",
+        )
+        if self.num_proc < MIN_NUM_PROC:
+            raise ValueError(
+                f"pretrain.num_proc must be >= {MIN_NUM_PROC}: femr 0.2.4 passes num_proc // 4 to datasets"
+            )
+        if self.window_length < 1:
+            raise ValueError("pretrain.tokens_per_batch // min_subjects_per_batch must be at least 1")
+        if min(self.dataloader_num_workers, self.max_train_subjects, self.max_tuning_subjects) < 0:
+            raise ValueError("worker counts and subject caps must be nonnegative")
+        if self.max_steps == 0 or self.max_steps < -1:
+            raise ValueError("pretrain.max_steps must be -1 (epochs decide) or positive")
+        if self.device not in _DEVICES:
+            raise ValueError(f"pretrain.device must be one of {_DEVICES}")
+        if (self.adopt_motor_model_dir is None) != (self.adopt_checkpoint_dir is None):
+            raise ValueError("adoption needs both pretrain.adopt_motor_model_dir and pretrain.adopt_checkpoint_dir")
 
 
 @dataclass(frozen=True)
-class PredictConfig(_Section):
-    """`predict`: aces-to-motor encode options, `scripts/eval.py` scoring (`conf/eval.yaml` `infer:`),
-    then aces-to-motor's `DecodeOptions` and threshold."""
-
-    PREFIX = "predict"
+class PredictSettings(_Group):
+    """aces-to-motor encode options, `scripts/eval.py` scoring (`conf/eval.yaml` `infer:`), then
+    aces-to-motor's `DecodeOptions` and threshold. The Monte Carlo decode is seeded with the request seed."""
 
     unmatched: str = "marginal"
     allow_end_rooted: bool = True
@@ -171,21 +158,39 @@ class PredictConfig(_Section):
     threshold: float = 0.5
     n_quantiles: int = 128
     n_mc_samples: int = 512
-    seed: int = 0
+
+    @property
+    def window_length(self) -> int:
+        return self.tokens_per_batch // self.min_subjects_per_batch
+
+    def validate(self) -> None:
+        _positive(self, "tokens_per_batch", "min_subjects_per_batch", "marginal_grid_points", "n_quantiles", "n_mc_samples")
+        if self.num_proc < MIN_NUM_PROC:
+            raise ValueError(
+                f"predict.num_proc must be >= {MIN_NUM_PROC}: femr 0.2.4 passes num_proc // 4 to datasets"
+            )
+        if self.device not in _DEVICES:
+            raise ValueError(f"predict.device must be one of {_DEVICES}")
+        if not 0.0 <= self.threshold <= 1.0:
+            raise ValueError("predict.threshold must be in [0, 1]")
 
 
-SECTIONS = {
-    section.PREFIX: section for section in (PreprocessConfig, PretrainConfig, PredictConfig)
-}
+@dataclass(frozen=True)
+class MOTORPlusConfig(AlgorithmConfig):
+    """The three steps' settings. ``pretrain`` and ``predict`` must use the same event window."""
 
+    preprocess: PreprocessSettings = field(default_factory=PreprocessSettings)
+    pretrain: PretrainSettings = field(default_factory=PretrainSettings)
+    predict: PredictSettings = field(default_factory=PredictSettings)
 
-def unknown_arguments(arguments: Mapping[str, Any], sections: tuple[str, ...]) -> list[str]:
-    allowed = set(STANDARD_ARGUMENTS)
-    for prefix in sections:
-        allowed.update(f"{prefix}.{field.name}" for field in fields(SECTIONS[prefix]))
-    return sorted(key for key in arguments if key not in allowed)
+    def validate(self) -> None:
+        super().validate()
+        if self.predict.window_length != self.pretrain.window_length:
+            raise ValueError(
+                f"predict window {self.predict.window_length} != pretrain window {self.pretrain.window_length}: "
+                "eval.py scores at the training window (tokens_per_batch // min_subjects_per_batch)"
+            )
 
-
-def config_digest(payload: Mapping[str, Any]) -> str:
-    text = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
-    return f"sha256:{hashlib.sha256(text.encode()).hexdigest()}"
+    def differing_from_femr_runner(self) -> dict[str, dict[str, dict[str, Any]]]:
+        groups = {name: getattr(self, name).differing_from_femr_runner() for name in ("preprocess", "pretrain", "predict")}
+        return {name: values for name, values in groups.items() if values}

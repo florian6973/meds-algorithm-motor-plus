@@ -59,8 +59,9 @@ only its small auxiliary kernels. Wheel SHA-256 on this host:
 | torch_hawk `RecurrentBlock` (CUDA kernels), forward on GPU vs CPU, backward | max abs diff 8.9e-8; gradients finite |
 | xformers `memory_efficient_attention`, bf16 (`fa2F@2.5.7-pt`) | matches SDPA exactly |
 | xformers fp32 local attention (`cutlassF-pt`, patched) | matches dense reference to 9.5e-7; gradients finite |
-| tiny MOTOR+ chain on GPU (`pretrain.device=auto`, `predict.device=cuda`, test fixture) | 115 pretrain steps on CUDA; `predict` scored 24/24 keys on CUDA; peak GPU memory 21.5 MiB; 68 s |
+| tiny MOTOR+ chain on GPU (pretrain device `auto`, predict device `cuda`, test fixture; measured before the meds-algorithm port) | 115 pretrain steps on CUDA; `predict` scored 24/24 keys on CUDA; peak GPU memory 21.5 MiB; 68 s |
 
-Use the GPU environment by running the same commands with `.venv-gpu/bin/meds-model` (or
+Use the GPU environment by running the same commands with `.venv-gpu/bin/motor-plus` (renamed from
+`meds-model` in the meds-algorithm port; or
 `.venv-gpu/bin/python -m pytest ...`). `pretrain.device` defaults to `auto` (the Trainer picks CUDA)
 and `predict.device` to `cuda`, as in femr_runner.

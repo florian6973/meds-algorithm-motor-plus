@@ -28,22 +28,22 @@ import polars as pl
 import pytest
 import yaml
 
-from motor_plus.commands import IS_STUB
-
-from .fixtures import NOISE_CODE, SIGNAL_CODE, build_zero_shot_dataset
+from .fixtures import NOISE_CODE, SIGNAL_CODE, build_zero_shot_dataset, tiny_config
 
 pytestmark = pytest.mark.slow
 
 # Enough pre-training for MOTOR's own objective to learn a code's recurrence on a 200-subject cohort.
 # Test settings only; the real defaults live in `src/motor_plus/config.py`. Measured on CPU: ~3 minutes.
-BEHAVIOR_SETTINGS = {
-    "pretrain.final_layer_size": 32,
-    "pretrain.hidden_size": 64,
-    "pretrain.n_heads": 4,
-    "pretrain.intermediate_size": 128,
-    "pretrain.learning_rate": 1e-3,
-    "pretrain.num_train_epochs": 10.0,
-}
+BEHAVIOR_CONFIG = tiny_config(
+    pretrain={
+        "final_layer_size": 32,
+        "hidden_size": 64,
+        "n_heads": 4,
+        "intermediate_size": 128,
+        "learning_rate": 1e-3,
+        "num_train_epochs": 10.0,
+    }
+)
 
 # With 160 held-out rows the standard error of a chance AUROC is about 0.05. Neither number is a
 # portable performance claim about MOTOR.
@@ -65,41 +65,44 @@ def _auroc(labels, scores) -> float:
     return float((ranks[labels == 1].sum() - positives * (positives + 1) / 2) / (positives * negatives))
 
 
-def _score(result) -> float:
-    predictions = pl.read_parquet(result.artifacts["predict"] / "predictions.parquet")
+def _score(artifacts) -> float:
+    # The runner joined the evaluation labels after the algorithm wrote its probabilities.
+    predictions = pl.read_parquet(artifacts["predict_zero_shot_direct"] / "predictions.parquet")
     labels = predictions["boolean_value"].to_numpy()
     assert 0 < labels.sum() < len(labels), "the fixture must produce both classes"
     return _auroc(labels, predictions["predicted_boolean_probability"].to_numpy())
 
 
-def test_primary_behavior(tmp_path):
-    if IS_STUB:
-        pytest.skip("model_stub: implement the zero-shot profile first")
+def test_primary_behavior(profile, tmp_path):
     from .e2e import run_profile
 
     dataset = build_zero_shot_dataset(tmp_path / "dataset", n_train=200, n_tuning=40, n_held_out=160)
 
     def ask(task: str, **reuse):
-        return run_profile(
+        labels = dataset / "task_labels" / task
+        artifacts, _ = run_profile(
             tmp_path / task,
+            config=BEHAVIOR_CONFIG,
             external_meds_dir=dataset,
-            external_labels_dir=dataset / "task_labels" / task,
+            external_index_dir=labels,
+            external_evaluation_labels_dir=labels,
             external_task_criteria_file=dataset / "tasks" / f"{task}.yaml",
             external_predicates_file=dataset / "predicates.yaml",
-            overrides=BEHAVIOR_SETTINGS,
+            profile=profile,
             **reuse,
         )
+        return artifacts
 
     signal = ask("signal")
-    noise = ask("noise", data_dir=signal.artifacts["preprocess_data"], pretrained_dir=signal.artifacts["pretrain"])
+    noise = ask("noise", data_dir=signal["preprocess_data"], pretrained_dir=signal["pretrain"])
 
     # 1. Both codes are in the pre-training task head the zero-shot readout uses.
-    vocabulary = json.loads((signal.artifacts["pretrain"] / "metadata.json").read_text())["vocabulary"]
+    vocabulary = json.loads((signal["pretrain"] / "metadata.json").read_text())["vocabulary"]
     assert SIGNAL_CODE in vocabulary and NOISE_CODE in vocabulary, vocabulary
 
     # 2. Both reductions are exact, and decode the asked code.
     for result, code in ((signal, SIGNAL_CODE), (noise, NOISE_CODE)):
-        relaxations = yaml.safe_load((result.artifacts["predict"] / "relaxations.yaml").read_text())
+        relaxations = yaml.safe_load((result["predict_zero_shot_direct"] / "relaxations.yaml").read_text())
         assert relaxations["exact"] is True, relaxations
         assert f"leaf({code}) within 30.0 days" in relaxations["decoded_quantity"]
 

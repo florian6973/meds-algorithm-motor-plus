@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from motor_plus import hazards, translator
+from motor_plus import _hazards as hazards, _translator as translator
 
 
 def femr_runner_p_within(rates: np.ndarray, time_bins, horizon_days: float) -> np.ndarray:

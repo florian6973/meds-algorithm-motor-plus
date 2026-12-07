@@ -1,4 +1,4 @@
-"""Import-time femr 0.2.4 patches in motor_plus.femr_runner."""
+"""Import-time femr 0.2.4 patches in motor_plus._femr_runner."""
 
 import collections
 
@@ -6,7 +6,7 @@ import femr.models.tasks
 import femr.models.tokenizer.hierarchical_tokenizer as hierarchical_tokenizer
 import femr.stat_utils
 
-from motor_plus import femr_runner
+from motor_plus import _femr_runner as femr_runner
 
 
 def _shard(**ages):

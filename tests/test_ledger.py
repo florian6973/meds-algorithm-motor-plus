@@ -1,6 +1,6 @@
 """`relaxations.yaml` is built from what aces-to-motor did, and never claims more exactness than that."""
 
-from motor_plus import ledger
+from motor_plus import _ledger as ledger
 
 EXACT_SINGLE_CODE = {
     "decoded_quantity": "P(leaf(SIGNAL//POS) within 30.0 days of the prediction time)",

@@ -1,10 +1,9 @@
-# The ACES-side translator environment (see motor_plus.translator). Compile with:
-#   uv pip compile requirements.in --find-links . --python-version 3.12 \
-#     --python-platform x86_64-unknown-linux-gnu --no-header --no-annotate -o requirements.lock
+# The ACES-side translator environment (see motor_plus._translator). Compile with:
+#   uv pip compile requirements.in --python-version 3.12 #     --python-platform x86_64-unknown-linux-gnu --no-header --no-annotate -o requirements.lock
 # aces-to-motor itself is the in-repo fork (motor_plus/aces_to_motor), copied into the environment;
 # these are its dependencies (its pyproject's, less the now-unused direct meds pin), plus what its
-# tests need. aces-relaxations comes from the vendored wheel next to this file (private repository).
-aces-relaxations==0.1.dev46+gadf435787
+# tests need. Everything, aces-relaxations included, comes from PyPI.
+aces-relaxations==0.1.0
 es-aces>=0.7.3
 hydra-core~=1.3.2
 omegaconf

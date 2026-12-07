@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from meds_model_contract import RelaxationLedger
+from meds_algorithm import RelaxationLedger
 
 QUERY_LANGUAGE = (
     "MOTOR first-occurrence time-to-event: per task-head code, a piecewise-exponential hazard over "

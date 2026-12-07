@@ -17,6 +17,7 @@
 | `eval.py:match_logits_to_rows`                | `match_logits_to_rows`                 |
 | `eval.py:build_processor`                     | `build_label_processor`                |
 | `eval.py:load_model_and_tokenizer`            | `load_model`, `load_tokenizer`         |
+| (not in femr_runner: reproducibility)         | `_seeded_batch_generator`, `reproducible_maps` |
 
 What differs is only where things live: femr_runner reads and writes fixed cluster paths
 (`/users/gbk2114/...`, `motor_model/`, `tmp_trainer/<wandb run>`) and caches each stage in place;
@@ -26,10 +27,14 @@ wandb is omitted (the Trainer reports nowhere).
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import itertools
 import logging
 import multiprocessing
 import os
 import pickle
+import random
 import shutil
 import subprocess
 import sys
@@ -84,6 +89,74 @@ def _agg_statistics_all_keys(stats1, stats2):
 
 
 femr.models.tokenizer.hierarchical_tokenizer.agg_statistics = _agg_statistics_all_keys
+
+# Reproducibility. femr_runner never fixes two sources of run-to-run variation in femr 0.2.4, so two
+# pretraining runs on identical inputs with the same seed trained different weights (the conformance
+# label-blind rerun moved all 24 predictions by up to 6e-4). Both fixes leave femr's arithmetic unchanged;
+# they only make its draws and its reduction order a function of the request seed and the data.
+#
+# 1. MOTOR label subsampling. With non-exact windowing, `BatchCreator.add_subject` keeps each pretraining
+#    label with probability `subsample_task_fraction` (at most max(5, length // 10) labels per window),
+#    drawn from Python's *global* `random`. Nothing seeds it. The generator runs in `datasets` worker
+#    processes when `num_proc // 4 > 1`, and CPython reseeds `random` from os.urandom in every forked
+#    child, so seeding the parent cannot help. `_seeded_batch_generator` seeds `random` inside the
+#    generator, per batch part, from the request seed and the part's first (subject, offset): the draws
+#    depend only on the seed, the data and `num_proc` (which fixes the parts), not on scheduling or on
+#    whatever ran earlier in the process. The seed rides on the BatchCreator, so it also enters `datasets`'
+#    cache fingerprint (a different seed never reuses cached batches). Creators without a seed (scoring's
+#    LabeledSubjectTask, which never subsamples) run femr's generator unchanged.
+_batch_generator = femr.models.processor._batch_generator
+LABEL_SEED_ATTRIBUTE = "motor_plus_label_seed"
+
+
+def _seeded_batch_generator(batch_data, *, creator, path_to_database):
+    seed = getattr(creator, LABEL_SEED_ATTRIBUTE, None)
+    if seed is None:
+        yield from _batch_generator(batch_data, creator=creator, path_to_database=path_to_database)
+        return
+    for lengths, offsets in batch_data:
+        random.seed(f"motor_plus/labels/{seed}/{int(lengths[0, 0])}/{int(lengths[0, 1])}")
+        yield from _batch_generator([(lengths, offsets)], creator=creator, path_to_database=path_to_database)
+
+
+femr.models.processor._batch_generator = _seeded_batch_generator
+
+
+# 2. meds_reader's multi-process `map` (any database opened with `num_threads > 1`: pretraining's
+#    `db_num_threads`, scoring's `num_proc`) returns shard results in *completion* order, and femr reduces
+#    them in that order: float sums of code weights and age statistics (tokenizer), task counts (MOTOR
+#    prefit), and the order of batch-planning rows that tie under `convert_dataset`'s unstable argsort.
+#    femr's `ReservoirSampler` (tokenizer numeric samples above 10,000 per property, MOTOR prefit event
+#    times above 100,000) also draws from `random` in the forked workers. Inside `reproducible_maps`,
+#    each shard seeds `random` from the seed and its first subject id and returns that id with its result;
+#    shards are then reduced in subject order, and the parent's own draws (the samplers' `combine`) start
+#    from a seeded state. Results are collected before reducing; they are per-shard summaries (megabytes).
+def _seeded_shard(subjects, *, map_func, seed: int):
+    subjects = iter(subjects)
+    first = next(subjects, None)
+    key = -1 if first is None else int(first.subject_id)
+    random.seed(f"motor_plus/meds_reader/{seed}/{key}")
+    return key, map_func(subjects if first is None else itertools.chain([first], subjects))
+
+
+@contextlib.contextmanager
+def reproducible_maps(seed: int):
+    """meds_reader maps in subject order with seeded shards (2. above); restores everything on exit."""
+    original = meds_reader.SubjectDatabase._map_fast
+
+    def _map_fast_in_order(database, map_func, subject_ids):
+        shard = functools.partial(_seeded_shard, map_func=map_func, seed=int(seed))
+        results = sorted(original(database, shard, subject_ids), key=lambda keyed: keyed[0])
+        return iter([result for _, result in results])
+
+    state = random.getstate()
+    random.seed(f"motor_plus/main/{seed}")
+    meds_reader.SubjectDatabase._map_fast = _map_fast_in_order
+    try:
+        yield
+    finally:
+        meds_reader.SubjectDatabase._map_fast = original
+        random.setstate(state)
 
 DATABASE_SUBDIR = "db"
 ONTOLOGY_FILE = "ontology_flat.pkl"
@@ -186,9 +259,13 @@ def load_motor_task(path: Path):
         return pickle.load(handle)
 
 
-def build_batches(processor, train_db, val_db, *, tokens_per_batch: int, min_subjects_per_batch: int, num_proc: int):
+def build_batches(
+    processor, train_db, val_db, *, tokens_per_batch: int, min_subjects_per_batch: int, num_proc: int, seed: int
+):
     """get_batches. femr 0.2.4's `convert_dataset` passes `num_proc // 4` on to `datasets`, so
-    `num_proc < 4` reaches `multiprocess.Pool(0)` and fails; keep `num_proc >= 4`."""
+    `num_proc < 4` reaches `multiprocess.Pool(0)` and fails; keep `num_proc >= 4`. `seed` fixes femr's
+    MOTOR label subsampling (`_seeded_batch_generator`); femr_runner leaves it unseeded."""
+    setattr(processor.creator, LABEL_SEED_ATTRIBUTE, int(seed))
     start = time.monotonic()
     train_batches = processor.convert_dataset(
         train_db, tokens_per_batch=tokens_per_batch, min_subjects_per_batch=min_subjects_per_batch, num_proc=num_proc
@@ -223,10 +300,11 @@ def build_model(tokenizer, motor_task, *, n_layers, hidden_size, intermediate_si
     return femr.models.transformer.FEMRModel(config)
 
 
-def train_model(model, processor, train_batches, val_batches, *, output_dir: Path, settings) -> dict[str, Any]:
+def train_model(model, processor, train_batches, val_batches, *, output_dir: Path, settings, seed: int = 42) -> dict[str, Any]:
     """train_model: HF Trainer with femr_runner's arguments; resumes from a checkpoint in `output_dir`.
 
-    `report_to=[]` replaces femr_runner's wandb run; everything else is its argument list. With
+    `report_to=[]` replaces femr_runner's wandb run; everything else is its argument list, plus `seed` and
+    `data_seed` (femr_runner leaves the Trainer's default, 42, for both; here both are the request seed). With
     `load_best_model_at_end`, `model` holds the best weights when this returns.
     """
     import transformers
@@ -253,6 +331,8 @@ def train_model(model, processor, train_batches, val_batches, *, output_dir: Pat
         logging_steps=settings.logging_steps,
         prediction_loss_only=True,
         report_to=[],
+        seed=seed,
+        data_seed=seed,
         use_cpu=settings.device == "cpu",
     )
     trainer = transformers.Trainer(
