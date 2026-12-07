@@ -29,7 +29,7 @@ but would change femr_runner's fp32 training.
 ## Recipe
 
 ```bash
-cd meds-model-motor-plus
+cd meds-algorithm-motor-plus
 WH=/path/to/gpu_wheelhouse            # host-local; holds the three wheels below
 uv venv --python 3.12 .venv-gpu
 uv pip install --python .venv-gpu/bin/python "torch==2.10.0" --index-url https://download.pytorch.org/whl/cu130
