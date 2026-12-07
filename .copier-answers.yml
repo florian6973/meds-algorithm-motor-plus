@@ -14,5 +14,5 @@ license_expression: MIT
 package_name: meds-algorithm-motor-plus
 profiles:
 - zero_shot_direct
-repository_url: https://github.com/florian6973/meds-model-motor-plus
+repository_url: https://github.com/florian6973/meds-algorithm-motor-plus
 uses_predicates: true

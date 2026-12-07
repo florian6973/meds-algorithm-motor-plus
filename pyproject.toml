@@ -72,7 +72,7 @@ orchestration = ["meds-algorithm[orchestration]==0.4.0a7"]
 test = ["meds-algorithm[conformance]==0.4.0a7"]
 
 [project.urls]
-Repository = "https://github.com/florian6973/meds-model-motor-plus"
+Repository = "https://github.com/florian6973/meds-algorithm-motor-plus"
 
 [project.scripts]
 motor-plus = "motor_plus.__main__:main"
